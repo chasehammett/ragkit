@@ -1,0 +1,7 @@
+bin/
+*.idx
+coverage.out
+data/
+reports/
+.env
+__pycache__/
