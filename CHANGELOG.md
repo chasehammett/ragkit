@@ -33,6 +33,15 @@ was wrong, why it mattered, and what changed. Experiment details live in
   Docker, database or API key.
 - This changelog.
 
+### Verified
+- Fresh `git clone` into an empty directory, following only the README:
+  `make check` passes; the pinned Python requirements resolve (70
+  packages, no conflicts); `make setup` with a Python 3.9 stops with the
+  fix-it message; `make wixqa-data` downloads and validates WixQA;
+  `make wixqa-quick` runs end to end. Its dense and BM25 rankings and
+  scores are identical to the committed baseline on all 30 sampled
+  questions (CPU), so the committed numbers reproduce.
+
 ## 2026-12-02: WixQA becomes the primary benchmark (Phase 3 baseline)
 
 ### Added
