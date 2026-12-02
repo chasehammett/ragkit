@@ -26,6 +26,7 @@ func TestScoreHandComputed(t *testing.T) {
 	want := map[string]float64{
 		"ndcg@1": 0, "recall@1": 0, "precision@1": 0, "mrr@1": 0, "map@1": 0, "hit@1": 0,
 		"ndcg@3": 0.6309 / 3.1309, "recall@3": 1.0 / 3, "precision@3": 1.0 / 3, "mrr@3": 0.5, "map@3": 0.5 / 3, "hit@3": 1,
+		"judged@1": 1, "judged@3": 2.0 / 3, "judged@5": 0.6,
 		"ndcg@5": (0.6309 + 2/math.Log2(5)) / 3.1309, "recall@5": 2.0 / 3, "precision@5": 0.4, "mrr@5": 0.5, "map@5": 1.0 / 3, "hit@5": 1,
 	}
 	for k, v := range want {

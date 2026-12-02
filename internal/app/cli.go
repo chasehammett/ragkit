@@ -19,9 +19,9 @@ import (
 	"github.com/chasehammett/ragkit/internal/embed"
 	"github.com/chasehammett/ragkit/internal/eval"
 	"github.com/chasehammett/ragkit/internal/ingest"
+	"github.com/chasehammett/ragkit/internal/rerank"
 	"github.com/chasehammett/ragkit/internal/retrieve"
 	"github.com/chasehammett/ragkit/internal/server"
-	"github.com/chasehammett/ragkit/internal/store"
 )
 
 var dummyDoc = core.Document{ID: "x", Text: "x"}
@@ -280,15 +280,22 @@ func listenAndServe(ctx context.Context, addr string, h http.Handler) error {
 
 func cmdEval(ctx context.Context, cfg Config, args []string, env Env) error {
 	fs := newFlags("eval", env)
-	data := fs.String("data", "", "BEIR-format directory (corpus.jsonl, queries.jsonl, qrels/)")
-	split := fs.String("split", "test", "qrels split")
+	data := fs.String("data", "", "dataset directory")
+	format := fs.String("format", "beir", "dataset format: beir (corpus.jsonl, queries.jsonl, qrels/) or scifact (original AllenAI release, evidence-based relevance)")
+	split := fs.String("split", "test", "split: qrels/<split>.tsv for beir, claims_<split>.jsonl for scifact")
 	configs := fs.String("configs", "dense,lexical,hybrid,dense+rerank,hybrid+rerank", "comma-separated configs: <dense|lexical|hybrid>[+rerank]")
+	configFile := fs.String("config-file", "", "JSON array of pipeline specs (overrides --configs)")
+	rerankers := fs.String("rerankers", "", "named rerankers for config files: name=url,name=url (RAG_RERANK_URL is \"default\")")
+	cacheDir := fs.String("rerank-cache", "", "directory for persistent reranker score caches (one file per reranker name)")
 	baseline := fs.String("baseline", "", "config to compare against (default: first)")
 	index := fs.String("index", "", "memory index cache path (default: <data>/ragkit-eval.idx)")
-	out := fs.String("out", "", "write report.md and report.json to this directory")
+	out := fs.String("out", "", "write report.md, report.json, and TREC runs (runs/) to this directory")
 	limit := fs.Int("limit", 0, "evaluate only the first N queries (0 = all)")
+	sample := fs.Int("sample", 0, "evaluate a seeded random sample of N queries (0 = all)")
+	seed := fs.Uint64("seed", 42, "seed for --sample")
+	selectOut := fs.String("select", "", "write the best config (by the primary metric) as a one-element config file to this path")
 	workers := fs.Int("workers", 4, "concurrent queries")
-	depth := fs.Int("depth", 0, "chunks requested per query (default 50; the reranker sees max(depth, RAG_CANDIDATES))")
+	depth := fs.Int("depth", 0, "chunks requested per query (default 50)")
 	failures := fs.Int("failures", 15, "misses to list in the report")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -296,14 +303,46 @@ func cmdEval(ctx context.Context, cfg Config, args []string, env Env) error {
 	if *data == "" {
 		return errors.New("eval: --data is required")
 	}
-	ds, err := eval.LoadBEIR(*data, *split)
+	var ds *eval.Dataset
+	var err error
+	switch *format {
+	case "beir":
+		ds, err = eval.LoadBEIR(*data, *split)
+	case "scifact":
+		ds, err = eval.LoadSciFact(*data, *split)
+	default:
+		err = fmt.Errorf("eval: unknown --format %q", *format)
+	}
 	if err != nil {
 		return err
 	}
+	ds.Sample(*sample, *seed)
 	if *limit > 0 && *limit < len(ds.QueryIDs) {
 		ds.QueryIDs = ds.QueryIDs[:*limit]
 	}
-	emb := env.embedder(cfg)
+
+	var specs []Spec
+	if *configFile != "" {
+		if specs, err = LoadSpecs(*configFile); err != nil {
+			return err
+		}
+	} else if specs, err = simpleSpecs(*configs); err != nil {
+		return err
+	}
+	urls, err := ParseRerankers(*rerankers)
+	if err != nil {
+		return err
+	}
+	if cfg.RerankURL != "" {
+		if _, ok := urls["default"]; !ok {
+			urls["default"] = cfg.RerankURL
+		}
+	}
+	rs := &rerankerSet{urls: urls, format: rerank.Format(cfg.RerankFormat), cacheDir: *cacheDir}
+	defer rs.Close()
+
+	// Query embeddings are memoized so N configs embed each query once.
+	emb := &embed.Memo{Inner: env.embedder(cfg)}
 
 	// Evaluation always runs on the exact in-memory store so the numbers
 	// measure the model and pipeline, not ANN approximation.
@@ -329,7 +368,7 @@ func cmdEval(ctx context.Context, cfg Config, args []string, env Env) error {
 		}
 	}
 
-	pipes, err := buildPipelines(cfg, *configs, emb, st)
+	pipes, err := pipelines(specs, emb, st, rs)
 	if err != nil {
 		return err
 	}
@@ -338,55 +377,70 @@ func cmdEval(ctx context.Context, cfg Config, args []string, env Env) error {
 	if err != nil {
 		return err
 	}
+	if st := rs.stats(); st != "" {
+		fmt.Fprintf(env.Stderr, "rerank cache: %s\n", st)
+	}
 	if err := rep.Markdown(env.Stdout, ds, *failures); err != nil {
 		return err
 	}
+	if *selectOut != "" {
+		best := selectBest(rep, specs)
+		b, _ := json.MarshalIndent([]Spec{best}, "", "  ")
+		if err := os.WriteFile(*selectOut, append(b, '\n'), 0o644); err != nil {
+			return err
+		}
+		fmt.Fprintf(env.Stderr, "selected %q -> %s\n", best.Name, *selectOut)
+	}
 	if *out != "" {
-		if err := os.MkdirAll(*out, 0o755); err != nil {
+		if err := writeReports(*out, rep, ds, *failures); err != nil {
 			return err
 		}
-		f, err := os.Create(*out + "/report.md")
-		if err != nil {
-			return err
-		}
-		if err := rep.Markdown(f, ds, *failures); err != nil {
-			f.Close()
-			return err
-		}
-		if err := f.Close(); err != nil {
-			return err
-		}
-		b, _ := json.MarshalIndent(rep, "", "  ")
-		if err := os.WriteFile(*out+"/report.json", b, 0o644); err != nil {
-			return err
-		}
-		fmt.Fprintf(env.Stderr, "wrote %s/report.md and report.json\n", *out)
+		fmt.Fprintf(env.Stderr, "wrote %s/report.md, report.json, runs/\n", *out)
 	}
 	return nil
 }
 
-func buildPipelines(cfg Config, spec string, emb embed.Embedder, st store.Store) ([]*retrieve.Pipeline, error) {
-	var pipes []*retrieve.Pipeline
-	for _, name := range strings.Split(spec, ",") {
+func writeReports(dir string, rep *eval.Report, ds *eval.Dataset, failures int) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	f, err := os.Create(dir + "/report.md")
+	if err != nil {
+		return err
+	}
+	if err := rep.Markdown(f, ds, failures); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	b, _ := json.MarshalIndent(rep, "", "  ")
+	if err := os.WriteFile(dir+"/report.json", b, 0o644); err != nil {
+		return err
+	}
+	return rep.WriteTREC(dir+"/runs", ds)
+}
+
+// simpleSpecs turns "dense,hybrid+rerank" into specs using the default reranker.
+func simpleSpecs(list string) ([]Spec, error) {
+	var specs []Spec
+	for _, name := range strings.Split(list, ",") {
 		name = strings.TrimSpace(name)
 		if name == "" {
 			continue
 		}
-		modeStr, rr := strings.CutSuffix(name, "+rerank")
-		m, err := retrieve.ParseMode(modeStr)
-		if err != nil {
-			return nil, fmt.Errorf("config %q: %w", name, err)
+		mode, rr := strings.CutSuffix(name, "+rerank")
+		s := Spec{Name: name, Mode: mode}
+		if rr {
+			s.Reranker = "default"
 		}
-		p, err := cfg.Pipeline(name, m, emb, st, rr)
-		if err != nil {
-			return nil, err
-		}
-		pipes = append(pipes, p)
+		specs = append(specs, s)
 	}
-	if len(pipes) == 0 {
+	if len(specs) == 0 {
 		return nil, errors.New("eval: no configs")
 	}
-	return pipes, nil
+	return specs, nil
 }
 
 func cmdSynth(ctx context.Context, cfg Config, args []string, env Env) error {

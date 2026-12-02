@@ -171,3 +171,87 @@ func TestRRFWeights(t *testing.T) {
 		t.Fatalf("%v %v", names(out), out[0].Score)
 	}
 }
+
+func scored(pairs ...any) []core.Hit {
+	var out []core.Hit
+	for i := 0; i < len(pairs); i += 2 {
+		out = append(out, core.Hit{Chunk: core.Chunk{ID: pairs[i].(string), Text: "text " + pairs[i].(string)}, Score: pairs[i+1].(float64)})
+	}
+	return out
+}
+
+func TestConvexHandComputed(t *testing.T) {
+	dense := scored("a", 0.9, "b", 0.7, "c", 0.5) // norm: a=1, b=0.5, c=0
+	lex := scored("c", 12.0, "d", 4.0)            // norm: c=1, d=0
+	out := Convex(0.6, dense, lex)
+	// a=.6, b=.3, c=0+.4=.4, d=0 (d first seen after c)
+	want := map[string]float64{"a": 0.6, "b": 0.3, "c": 0.4, "d": 0}
+	if !reflect.DeepEqual(names(out), []string{"a", "c", "b", "d"}) {
+		t.Fatalf("%v", names(out))
+	}
+	for _, h := range out {
+		if math.Abs(h.Score-want[h.Chunk.ID]) > 1e-12 {
+			t.Errorf("%s=%v want %v", h.Chunk.ID, h.Score, want[h.Chunk.ID])
+		}
+	}
+	// Equal scores in a list normalize to 1; empty lists are ignored.
+	flat := Convex(0.5, scored("x", 3.0, "y", 3.0), nil)
+	if flat[0].Score != 0.5 || flat[1].Score != 0.5 || flat[0].Chunk.ID != "x" {
+		t.Fatalf("%+v", flat)
+	}
+}
+
+func TestHybridConvexPipeline(t *testing.T) {
+	st := &fakeStore{dense: scored("a", 0.9, "b", 0.1), lex: scored("b", 5.0, "c", 1.0)}
+	p := &Pipeline{Embedder: fakeEmbed{}, Store: st, Mode: Hybrid, Fusion: FusionConvex, Alpha: 0.4}
+	r, err := p.Search(context.Background(), "q", 3, nil)
+	// a=.4, b=0+.6=.6, c=0
+	if err != nil || !reflect.DeepEqual(names(r.Hits), []string{"b", "a", "c"}) {
+		t.Fatalf("%v %v", names(r.Hits), err)
+	}
+}
+
+func TestRerankHeadKeepsTail(t *testing.T) {
+	st := &fakeStore{dense: hits("a", "b", "c", "d")}
+	rr := &fakeRerank{scores: map[string]float64{"a": 0.1, "b": 0.9, "c": 0.99, "d": 0.5}}
+	p := &Pipeline{Embedder: fakeEmbed{}, Store: st, Mode: Dense, Reranker: rr, RerankDepth: 2}
+	r, err := p.Search(context.Background(), "q", 4, nil)
+	if err != nil || !reflect.DeepEqual(names(r.Hits), []string{"b", "a", "c", "d"}) || len(rr.seen) != 2 {
+		t.Fatalf("%v %v seen=%d", names(r.Hits), err, len(rr.seen))
+	}
+	if r.Hits[2].Score != 8 { // tail keeps its first-stage score
+		t.Fatalf("tail score %v", r.Hits[2].Score)
+	}
+	if _, err := RerankHead(context.Background(), shortRerank{}, "q", hits("a", "b"), 2); err == nil {
+		t.Fatal("expected count mismatch error")
+	}
+}
+
+type shortRerank struct{}
+
+func (shortRerank) Rerank(context.Context, string, []string) ([]float64, error) {
+	return []float64{1}, nil
+}
+
+func TestValidateAndDescribe(t *testing.T) {
+	st := &fakeStore{}
+	for _, p := range []*Pipeline{
+		{Mode: Hybrid, Store: st, Embedder: fakeEmbed{}, Fusion: "max"},
+		{Mode: Hybrid, Store: st, Embedder: fakeEmbed{}, Fusion: FusionConvex, Alpha: 1.5},
+	} {
+		if _, err := p.Search(context.Background(), "q", 1, nil); err == nil {
+			t.Errorf("%+v: expected validation error", p)
+		}
+	}
+	cases := map[string]*Pipeline{
+		"dense cand=50":                              {Mode: Dense},
+		"hybrid cand=20 rrf(k=10, w=2:1)":            {Mode: Hybrid, Candidates: 20, RRFK: 10, DenseWeight: 2},
+		"hybrid cand=50 convex(alpha=0.60) + bge@20": {Mode: Hybrid, Fusion: FusionConvex, Alpha: 0.6, Reranker: &fakeRerank{}, RerankerName: "bge", RerankDepth: 20},
+		"lexical cand=50 + reranker@50":              {Mode: Lexical, Reranker: &fakeRerank{}},
+	}
+	for want, p := range cases {
+		if got := p.Describe(); got != want {
+			t.Errorf("got %q want %q", got, want)
+		}
+	}
+}

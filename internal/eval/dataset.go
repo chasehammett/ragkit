@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
 	"os"
 	"path/filepath"
 	"sort"
@@ -25,6 +26,29 @@ type Dataset struct {
 	Queries  map[string]string
 	Qrels    map[string]Qrels
 	QueryIDs []string // judged queries with at least one relevant doc, sorted
+
+	// Evidence, if set, holds each query's gold evidence passages (e.g. the
+	// rationale sentences annotators marked). It enables evrecall@k: the
+	// share of those passages contained in the top-k retrieved chunks,
+	// which is what an LLM would actually be given.
+	Evidence map[string][]string
+	// Slice, if set, assigns each query to a named group (e.g. SUPPORT vs
+	// CONTRADICT) so the report can break results down by it.
+	Slice map[string]string
+}
+
+// Sample keeps n queries chosen uniformly at random with a fixed seed
+// (all of them if n <= 0 or n >= the number available).
+func (ds *Dataset) Sample(n int, seed uint64) {
+	if n <= 0 || n >= len(ds.QueryIDs) {
+		return
+	}
+	ids := append([]string(nil), ds.QueryIDs...)
+	r := rand.New(rand.NewPCG(seed, 11))
+	r.Shuffle(len(ids), func(i, j int) { ids[i], ids[j] = ids[j], ids[i] })
+	ids = ids[:n]
+	sort.Strings(ids)
+	ds.QueryIDs = ids
 }
 
 // LoadBEIR reads a BEIR-format directory.

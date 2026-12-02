@@ -89,3 +89,23 @@ func Percentile(xs []float64, q float64) float64 {
 	sort.Float64s(s)
 	return quantile(s, q)
 }
+
+// Holm applies the Holm-Bonferroni step-down correction to a family of
+// p-values, controlling the family-wise error rate when several configs
+// are each compared against the same baseline. Output is aligned with input.
+func Holm(p []float64) []float64 {
+	m := len(p)
+	idx := make([]int, m)
+	for i := range idx {
+		idx[i] = i
+	}
+	sort.SliceStable(idx, func(a, b int) bool { return p[idx[a]] < p[idx[b]] })
+	out := make([]float64, m)
+	running := 0.0
+	for rank, i := range idx {
+		adj := math.Min(1, float64(m-rank)*p[i])
+		running = math.Max(running, adj)
+		out[i] = running
+	}
+	return out
+}

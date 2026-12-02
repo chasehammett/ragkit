@@ -11,12 +11,17 @@
 //	mrr@k      1 / rank of the first relevant doc within k, else 0
 //	map@k      sum of precision at each relevant rank within k, / |relevant|
 //	hit@k      1 if any relevant doc is in the top k
+//	judged@k   share of the top k that has any judgment (relevant or not);
+//	           low values mean scores rest on unjudged documents
+//	evrecall@k share of gold evidence passages contained in the top k
+//	           retrieved chunks (only when the dataset carries evidence)
 package eval
 
 import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 )
 
 // Qrels maps document ID to graded relevance. Grades <= 0 are non-relevant.
@@ -36,10 +41,13 @@ func Score(ranked []string, rel Qrels, ks []int) map[string]float64 {
 	sort.Sort(sort.Reverse(sort.IntSlice(grades)))
 	for _, k := range ks {
 		var dcg, idcg, apSum float64
-		hits := 0
+		hits, judged := 0, 0
 		firstRank := 0
 		for i := 0; i < k && i < len(ranked); i++ {
-			g := rel[ranked[i]]
+			g, ok := rel[ranked[i]]
+			if ok {
+				judged++
+			}
 			if g <= 0 {
 				continue
 			}
@@ -57,6 +65,7 @@ func Score(ranked []string, rel Qrels, ks []int) map[string]float64 {
 		out[name("ndcg")] = safeDiv(dcg, idcg)
 		out[name("recall")] = safeDiv(float64(hits), float64(nRel))
 		out[name("precision")] = float64(hits) / float64(k)
+		out[name("judged")] = float64(judged) / float64(k)
 		out[name("map")] = safeDiv(apSum, float64(nRel))
 		if firstRank > 0 {
 			out[name("mrr")] = 1 / float64(firstRank)
@@ -89,3 +98,38 @@ func DedupeDocs(chunkDocIDs []string) []string {
 	}
 	return out
 }
+
+// EvidenceRecall returns, for each k, the share of evidence passages that
+// appear (whitespace-normalized substring match) in at least one of the top
+// k chunk texts. Matching on text rather than chunk IDs keeps it independent
+// of how the chunker split the document.
+func EvidenceRecall(chunkTexts, evidence []string, ks []int) map[string]float64 {
+	out := map[string]float64{}
+	norm := make([]string, len(chunkTexts))
+	for i, t := range chunkTexts {
+		norm[i] = normalizeSpace(t)
+	}
+	firstHit := make([]int, len(evidence)) // rank of first containing chunk, or -1
+	for j, e := range evidence {
+		firstHit[j] = -1
+		ne := normalizeSpace(e)
+		for i, t := range norm {
+			if strings.Contains(t, ne) {
+				firstHit[j] = i
+				break
+			}
+		}
+	}
+	for _, k := range ks {
+		found := 0
+		for _, r := range firstHit {
+			if r >= 0 && r < k {
+				found++
+			}
+		}
+		out[fmt.Sprintf("evrecall@%d", k)] = safeDiv(float64(found), float64(len(evidence)))
+	}
+	return out
+}
+
+func normalizeSpace(s string) string { return strings.Join(strings.Fields(s), " ") }

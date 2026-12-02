@@ -3,6 +3,8 @@ package eval
 import (
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"sort"
 	"strings"
 	"time"
@@ -18,18 +20,23 @@ func (r *Report) Markdown(w io.Writer, ds *Dataset, failures int) error {
 	fmt.Fprintf(&b, "Significance: paired randomization test on %s vs `%s` (%d permutations); CI is a 95%% bootstrap.\n\n", o.Primary, o.Baseline, o.Permutations)
 
 	metrics := []string{o.Primary}
-	for _, m := range []string{"mrr", "recall"} {
+	for _, m := range []string{"mrr", "recall", "evrecall", "judged"} {
 		for _, k := range o.Ks {
 			name := fmt.Sprintf("%s@%d", m, k)
-			if name == o.Primary || (m == "mrr" && k != 10) || (m == "recall" && k < 5) {
+			if name == o.Primary || (m == "mrr" || m == "judged") && k != 10 || (m == "recall" || m == "evrecall") && k < 5 {
 				continue
+			}
+			if len(r.Configs) > 0 {
+				if _, ok := r.Configs[0].Mean[name]; !ok {
+					continue
+				}
 			}
 			metrics = append(metrics, name)
 		}
 	}
 
-	b.WriteString("| config | " + strings.Join(metrics, " | ") + " | 95% CI | Δ vs base | p | W/L/T | p50 | p95 |\n")
-	b.WriteString("|---" + strings.Repeat("|---:", len(metrics)+6) + "|\n")
+	b.WriteString("| config | " + strings.Join(metrics, " | ") + " | 95% CI | Δ vs base | p | p (Holm) | W/L/T | p50 | p95 |\n")
+	b.WriteString("|---" + strings.Repeat("|---:", len(metrics)+7) + "|\n")
 	for _, c := range r.Configs {
 		fmt.Fprintf(&b, "| %s |", c.Name)
 		for _, m := range metrics {
@@ -38,11 +45,35 @@ func (r *Report) Markdown(w io.Writer, ds *Dataset, failures int) error {
 		fmt.Fprintf(&b, " [%.4f, %.4f] |", c.CILow, c.CIHigh)
 		if c.VsBaseline != nil {
 			v := c.VsBaseline
-			fmt.Fprintf(&b, " %+.4f | %s | %d/%d/%d |", v.Delta, fmtP(v.PValue), v.Wins, v.Losses, v.Ties)
+			fmt.Fprintf(&b, " %+.4f | %s | %s | %d/%d/%d |", v.Delta, fmtP(v.PValue), fmtP(v.PHolm), v.Wins, v.Losses, v.Ties)
 		} else {
-			b.WriteString(" baseline | | |")
+			b.WriteString(" baseline | | | |")
 		}
 		fmt.Fprintf(&b, " %s | %s |\n", ms(c.P50), ms(c.P95))
+	}
+	b.WriteString("\nConfigs:\n\n")
+	for _, c := range r.Configs {
+		fmt.Fprintf(&b, "- `%s`: %s\n", c.Name, c.Config)
+	}
+
+	if len(r.Configs) > 0 && len(r.Configs[0].BySlice) > 0 {
+		var slices []string
+		for s := range r.Configs[0].BySlice {
+			slices = append(slices, s)
+		}
+		sort.Strings(slices)
+		fmt.Fprintf(&b, "\n## %s by slice\n\n| config |", o.Primary)
+		for _, s := range slices {
+			fmt.Fprintf(&b, " %s (n=%.0f) |", s, r.Configs[0].BySlice[s]["n"])
+		}
+		b.WriteString("\n|---" + strings.Repeat("|---:", len(slices)) + "|\n")
+		for _, c := range r.Configs {
+			fmt.Fprintf(&b, "| %s |", c.Name)
+			for _, s := range slices {
+				fmt.Fprintf(&b, " %.4f |", c.BySlice[s][o.Primary])
+			}
+			b.WriteString("\n")
+		}
 	}
 
 	if failures > 0 && ds != nil && len(r.Configs) > 0 {
@@ -102,4 +133,50 @@ func oneLine(s string, n int) string {
 		return string([]rune(s)[:n]) + "…"
 	}
 	return s
+}
+
+// WriteTREC writes one TREC run file per config (<dir>/<name>.run, lines
+// "qid Q0 docid rank score tag") and the qrels (<dir>/qrels.txt, lines
+// "qid 0 docid grade"), so any standard scorer (trec_eval, ir_measures,
+// ranx) can check the numbers independently of this package.
+func (r *Report) WriteTREC(dir string, ds *Dataset) error {
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	var q strings.Builder
+	for _, qid := range ds.QueryIDs {
+		docs := make([]string, 0, len(ds.Qrels[qid]))
+		for d := range ds.Qrels[qid] {
+			docs = append(docs, d)
+		}
+		sort.Strings(docs)
+		for _, d := range docs {
+			fmt.Fprintf(&q, "%s 0 %s %d\n", qid, d, ds.Qrels[qid][d])
+		}
+	}
+	if err := os.WriteFile(filepath.Join(dir, "qrels.txt"), []byte(q.String()), 0o644); err != nil {
+		return err
+	}
+	for _, c := range r.Configs {
+		var b strings.Builder
+		tag := runTag(c.Name)
+		for _, qr := range c.Queries {
+			for i, d := range qr.Ranked {
+				fmt.Fprintf(&b, "%s Q0 %s %d %d %s\n", qr.QID, d, i+1, len(qr.Ranked)-i, tag)
+			}
+		}
+		if err := os.WriteFile(filepath.Join(dir, tag+".run"), []byte(b.String()), 0o644); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func runTag(name string) string {
+	return strings.Map(func(r rune) rune {
+		if r == ' ' || r == '/' || r == '\t' {
+			return '_'
+		}
+		return r
+	}, name)
 }

@@ -3,7 +3,10 @@ package eval
 import (
 	"context"
 	"fmt"
+	"maps"
 	"sort"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -66,6 +69,7 @@ type Comparison struct {
 	Baseline string  `json:"baseline"`
 	Delta    float64 `json:"delta"`
 	PValue   float64 `json:"p_value"`
+	PHolm    float64 `json:"p_holm"`
 	Wins     int     `json:"wins"`
 	Losses   int     `json:"losses"`
 	Ties     int     `json:"ties"`
@@ -74,13 +78,16 @@ type Comparison struct {
 // ConfigResult aggregates one config over the dataset.
 type ConfigResult struct {
 	Name       string             `json:"name"`
+	Config     string             `json:"config"`
 	Mean       map[string]float64 `json:"mean"`
 	CILow      float64            `json:"ci_low"`
 	CIHigh     float64            `json:"ci_high"`
 	P50        time.Duration      `json:"p50_ns"`
 	P95        time.Duration      `json:"p95_ns"`
 	VsBaseline *Comparison        `json:"vs_baseline,omitempty"`
-	Queries    []QueryResult      `json:"queries"`
+	// BySlice holds per-slice metric means when the dataset defines slices.
+	BySlice map[string]map[string]float64 `json:"by_slice,omitempty"`
+	Queries []QueryResult                 `json:"queries"`
 }
 
 // Report is the full output of Run.
@@ -98,6 +105,9 @@ func Run(ctx context.Context, ds *Dataset, pipes []*retrieve.Pipeline, opt Optio
 	opt = opt.withDefaults()
 	if len(pipes) == 0 {
 		return nil, fmt.Errorf("eval: no pipelines")
+	}
+	if !primaryComputable(opt.Primary, opt.Ks) {
+		return nil, fmt.Errorf("eval: primary metric %q is not computed at cutoffs %v", opt.Primary, opt.Ks)
 	}
 	names := map[string]bool{}
 	for _, p := range pipes {
@@ -119,7 +129,7 @@ func Run(ctx context.Context, ds *Dataset, pipes []*retrieve.Pipeline, opt Optio
 	}
 
 	for _, p := range pipes {
-		cr := ConfigResult{Name: p.Name, Queries: make([]QueryResult, len(ds.QueryIDs))}
+		cr := ConfigResult{Name: p.Name, Config: p.Describe(), Queries: make([]QueryResult, len(ds.QueryIDs))}
 		jobs := make(chan int)
 		errs := make(chan error, opt.Workers)
 		var wg sync.WaitGroup
@@ -142,8 +152,16 @@ func Run(ctx context.Context, ds *Dataset, pipes []*retrieve.Pipeline, opt Optio
 					if len(docs) > maxK {
 						docs = docs[:maxK]
 					}
+					metrics := Score(docs, ds.Qrels[qid], opt.Ks)
+					if ev := ds.Evidence[qid]; len(ev) > 0 {
+						texts := make([]string, len(res.Hits))
+						for j, h := range res.Hits {
+							texts[j] = h.Chunk.Text
+						}
+						maps.Copy(metrics, EvidenceRecall(texts, ev, opt.Ks))
+					}
 					cr.Queries[i] = QueryResult{
-						QID: qid, Ranked: docs, Metrics: Score(docs, ds.Qrels[qid], opt.Ks),
+						QID: qid, Ranked: docs, Metrics: metrics,
 						Latency: res.Timing.Total, Rerank: res.Timing.Rerank,
 					}
 				}
@@ -172,6 +190,9 @@ func Run(ctx context.Context, ds *Dataset, pipes []*retrieve.Pipeline, opt Optio
 			return nil, sendErr
 		}
 		aggregate(&cr, opt)
+		if ds.Slice != nil {
+			cr.BySlice = sliceMeans(cr.Queries, ds.Slice)
+		}
 		rep.Configs = append(rep.Configs, cr)
 	}
 
@@ -182,6 +203,7 @@ func Run(ctx context.Context, ds *Dataset, pipes []*retrieve.Pipeline, opt Optio
 		}
 	}
 	b := column(base.Queries, opt.Primary)
+	var cmps []*Comparison
 	for i := range rep.Configs {
 		c := &rep.Configs[i]
 		if c == base {
@@ -201,8 +223,33 @@ func Run(ctx context.Context, ds *Dataset, pipes []*retrieve.Pipeline, opt Optio
 			}
 		}
 		c.VsBaseline = cmp
+		cmps = append(cmps, cmp)
+	}
+	ps := make([]float64, len(cmps))
+	for i, c := range cmps {
+		ps[i] = c.PValue
+	}
+	for i, adj := range Holm(ps) {
+		cmps[i].PHolm = adj
 	}
 	return rep, nil
+}
+
+func sliceMeans(qs []QueryResult, slice map[string]string) map[string]map[string]float64 {
+	groups := map[string][]QueryResult{}
+	for _, q := range qs {
+		if s, ok := slice[q.QID]; ok {
+			groups[s] = append(groups[s], q)
+		}
+	}
+	out := map[string]map[string]float64{}
+	for s, g := range groups {
+		out[s] = map[string]float64{"n": float64(len(g))}
+		for m := range g[0].Metrics {
+			out[s][m] = Mean(column(g, m))
+		}
+	}
+	return out
 }
 
 func column(qs []QueryResult, metric string) []float64 {
@@ -228,4 +275,22 @@ func aggregate(cr *ConfigResult, opt Options) {
 	}
 	cr.P50 = time.Duration(Percentile(lat, 0.50))
 	cr.P95 = time.Duration(Percentile(lat, 0.95))
+}
+
+func primaryComputable(primary string, ks []int) bool {
+	name, kStr, ok := strings.Cut(primary, "@")
+	if !ok {
+		return false
+	}
+	switch name {
+	case "ndcg", "recall", "precision", "map", "mrr", "hit", "judged", "evrecall":
+	default:
+		return false
+	}
+	for _, k := range ks {
+		if strconv.Itoa(k) == kStr {
+			return true
+		}
+	}
+	return false
 }
