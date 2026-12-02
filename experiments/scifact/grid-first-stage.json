@@ -1,0 +1,72 @@
+[
+ {
+  "name": "dense",
+  "mode": "dense"
+ },
+ {
+  "name": "lexical",
+  "mode": "lexical"
+ },
+ {
+  "name": "rrf60",
+  "mode": "hybrid",
+  "fusion": "rrf",
+  "rrf_k": 60
+ },
+ {
+  "name": "rrf60-dense2x",
+  "mode": "hybrid",
+  "fusion": "rrf",
+  "rrf_k": 60,
+  "dense_weight": 2
+ },
+ {
+  "name": "rrf60-lex2x",
+  "mode": "hybrid",
+  "fusion": "rrf",
+  "rrf_k": 60,
+  "lexical_weight": 2
+ },
+ {
+  "name": "rrf10",
+  "mode": "hybrid",
+  "fusion": "rrf",
+  "rrf_k": 10
+ },
+ {
+  "name": "convex-a0.3",
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.3
+ },
+ {
+  "name": "convex-a0.5",
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.5
+ },
+ {
+  "name": "convex-a0.6",
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "convex-a0.7",
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.7
+ },
+ {
+  "name": "convex-a0.8",
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.8
+ },
+ {
+  "name": "convex-a0.9",
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.9
+ }
+]

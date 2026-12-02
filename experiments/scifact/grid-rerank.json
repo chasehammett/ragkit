@@ -1,0 +1,82 @@
+[
+ {
+  "name": "dense",
+  "mode": "dense"
+ },
+ {
+  "name": "convex-a0.6",
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "dense+minilm@10",
+  "reranker": "minilm",
+  "rerank_depth": 10,
+  "mode": "dense"
+ },
+ {
+  "name": "dense+minilm@20",
+  "reranker": "minilm",
+  "rerank_depth": 20,
+  "mode": "dense"
+ },
+ {
+  "name": "dense+minilm@30",
+  "reranker": "minilm",
+  "rerank_depth": 30,
+  "mode": "dense"
+ },
+ {
+  "name": "convex-a0.6+minilm@10",
+  "reranker": "minilm",
+  "rerank_depth": 10,
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "convex-a0.6+minilm@20",
+  "reranker": "minilm",
+  "rerank_depth": 20,
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "convex-a0.6+minilm@30",
+  "reranker": "minilm",
+  "rerank_depth": 30,
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "dense+bge@10",
+  "reranker": "bge",
+  "rerank_depth": 10,
+  "mode": "dense"
+ },
+ {
+  "name": "dense+bge@20",
+  "reranker": "bge",
+  "rerank_depth": 20,
+  "mode": "dense"
+ },
+ {
+  "name": "convex-a0.6+bge@10",
+  "reranker": "bge",
+  "rerank_depth": 10,
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "convex-a0.6+bge@20",
+  "reranker": "bge",
+  "rerank_depth": 20,
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ }
+]

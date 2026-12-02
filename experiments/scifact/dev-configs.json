@@ -1,0 +1,20 @@
+[
+ {
+  "name": "dense",
+  "mode": "dense"
+ },
+ {
+  "name": "convex-a0.6",
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "convex-a0.6+bge@10",
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6,
+  "reranker": "bge",
+  "rerank_depth": 10
+ }
+]
