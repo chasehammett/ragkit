@@ -1,0 +1,8 @@
+[
+ {"name": "lexical", "mode": "lexical"},
+ {"name": "dense", "mode": "dense"},
+ {"name": "rrf60", "mode": "hybrid", "fusion": "rrf", "rrf_k": 60},
+ {"name": "convex-a0.6", "mode": "hybrid", "fusion": "convex", "alpha": 0.6},
+ {"name": "convex-a0.6+minilm@20", "mode": "hybrid", "fusion": "convex", "alpha": 0.6, "reranker": "minilm", "rerank_depth": 20},
+ {"name": "convex-a0.6+bge@20", "mode": "hybrid", "fusion": "convex", "alpha": 0.6, "reranker": "bge", "rerank_depth": 20}
+]

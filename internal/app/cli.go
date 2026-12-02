@@ -291,7 +291,7 @@ func listenAndServe(ctx context.Context, addr string, h http.Handler) error {
 func cmdEval(ctx context.Context, cfg Config, args []string, env Env) error {
 	fs := newFlags("eval", env)
 	data := fs.String("data", "", "dataset directory")
-	format := fs.String("format", "beir", "dataset format: beir (corpus.jsonl, queries.jsonl, qrels/) or scifact (original AllenAI release, evidence-based relevance)")
+	format := fs.String("format", "beir", "dataset format: beir (corpus.jsonl, queries.jsonl, qrels/), scifact (original AllenAI release, evidence-based relevance), or wixqa")
 	split := fs.String("split", "test", "split: qrels/<split>.tsv for beir, claims_<split>.jsonl for scifact")
 	configs := fs.String("configs", "dense,lexical,hybrid,dense+rerank,hybrid+rerank", "comma-separated configs: <dense|lexical|hybrid>[+rerank]")
 	configFile := fs.String("config-file", "", "JSON array of pipeline specs (overrides --configs)")
@@ -322,6 +322,8 @@ func cmdEval(ctx context.Context, cfg Config, args []string, env Env) error {
 		ds, err = eval.LoadBEIR(*data, *split)
 	case "scifact":
 		ds, err = eval.LoadSciFact(*data, *split)
+	case "wixqa":
+		ds, err = eval.LoadWixQA(*data, *split)
 	default:
 		err = fmt.Errorf("eval: unknown --format %q", *format)
 	}

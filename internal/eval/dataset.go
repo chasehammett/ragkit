@@ -40,6 +40,9 @@ type Dataset struct {
 	// abstention: can the pipeline's top score tell them apart from
 	// answerable queries?
 	Unanswerable map[string]string
+	// Answers, if set, holds reference answers (query id -> text) for
+	// answer-level evaluation.
+	Answers map[string]string
 }
 
 // Sample keeps n queries chosen uniformly at random with a fixed seed

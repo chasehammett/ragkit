@@ -92,8 +92,8 @@ Each phase ends with a measurable acceptance check and a commit.
 | # | phase | status |
 |---|---|---|
 | 1 | Safety corpus | done (67 docs) |
-| 2 | Eval sets | Kestrel done (200 questions validated); WixQA loader in progress |
-| 3 | Baseline | not started |
+| 2 | Eval sets | done (Kestrel 200 validated; WixQA loader + fixed split) |
+| 3 | Baseline | done (WixQA dev: convex hybrid 0.552 nDCG@10) |
 | 4 | Ingestion | not started |
 | 5 | Access control | not started |
 | 6 | Injection defense | not started |
@@ -120,3 +120,8 @@ Each phase ends with a measurable acceptance check and a commit.
 - 2026-12-02: Switched the primary benchmark to WixQA at Chase's suggestion
   (D1). The planned 50-question review sheet is dropped; human labels now
   come from WixQA's experts.
+- 2026-12-02: Phase 3 baseline on WixQA dev (experiments/wixqa/README.md).
+  Convex hybrid best at 0.552 nDCG@10, not significant over dense after
+  Holm. Rerankers (MiniLM, bge-reranker-base) give no gain. Found that
+  WixQA labels are sparse (judged@10 = 0.088), so retrieval metrics are a
+  lower bound; answer-level grading matters more than planned.

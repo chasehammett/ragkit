@@ -61,6 +61,7 @@ beside them.
 |---|---|---|
 | SciFact, original AllenAI release (Wadden et al., 2020) | [CC BY-NC 2.0](https://creativecommons.org/licenses/by-nc/2.0/) (non-commercial) | [experiments/scifact/DATA-LICENSE.md](experiments/scifact/DATA-LICENSE.md) |
 | SciFact, BEIR version (Thakur et al., 2021) | [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/) (share-alike) | [docs/benchmarks/DATA-LICENSE.md](docs/benchmarks/DATA-LICENSE.md) |
+| WixQA (Cohen et al., 2025), [huggingface.co/datasets/Wix/WixQA](https://huggingface.co/datasets/Wix/WixQA) | MIT (dataset card) | [experiments/wixqa/DATA-LICENSE.md](experiments/wixqa/DATA-LICENSE.md) |
 
 Citations:
 
