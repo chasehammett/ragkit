@@ -7,8 +7,10 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/chasehammett/ragkit/internal/assemble"
 	"github.com/chasehammett/ragkit/internal/embed"
 	"github.com/chasehammett/ragkit/internal/eval"
+	"github.com/chasehammett/ragkit/internal/llm"
 	"github.com/chasehammett/ragkit/internal/rerank"
 	"github.com/chasehammett/ragkit/internal/retrieve"
 	"github.com/chasehammett/ragkit/internal/store"
@@ -27,6 +29,100 @@ type Spec struct {
 	Alpha         float64 `json:"alpha,omitempty"`
 	Reranker      string  `json:"reranker,omitempty"` // name from --rerankers, or "default" for RAG_RERANK_URL
 	RerankDepth   int     `json:"rerank_depth,omitempty"`
+
+	// Pre-retrieval transforms, applied in order.
+	Transforms []StageSpec `json:"transforms,omitempty"`
+	// Post-retrieval filters before reranking, and after.
+	PreRerank  []StageSpec `json:"pre_rerank,omitempty"`
+	PostRerank []StageSpec `json:"post_rerank,omitempty"`
+	// Context assembly (evaluated as ctx_evrecall and ctx_tokens).
+	Context *ContextSpec `json:"context,omitempty"`
+}
+
+// StageSpec configures one transform or filter. Type is one of:
+//
+//	transforms: rm3 {feedback_docs, terms, orig_weight}, rewrite, multi_query {n}, hyde
+//	filters:    min_score {min}, per_doc {max}, mmr {lambda, k}
+type StageSpec struct {
+	Type         string  `json:"type"`
+	FeedbackDocs int     `json:"feedback_docs,omitempty"`
+	Terms        int     `json:"terms,omitempty"`
+	OrigWeight   float64 `json:"orig_weight,omitempty"`
+	N            int     `json:"n,omitempty"`
+	Min          float64 `json:"min,omitempty"`
+	Max          int     `json:"max,omitempty"`
+	Lambda       float64 `json:"lambda,omitempty"`
+	K            int     `json:"k,omitempty"`
+}
+
+// ContextSpec configures context assembly.
+type ContextSpec struct {
+	MaxTokens int    `json:"max_tokens,omitempty"`
+	Order     string `json:"order,omitempty"` // rank (default) or edges
+	// Compress keeps sentences whose cross-encoder score is >= CompressMin,
+	// scored by the named reranker. Empty = no compression.
+	CompressWith string  `json:"compress_with,omitempty"`
+	CompressMin  float64 `json:"compress_min,omitempty"`
+}
+
+func transforms(specs []StageSpec, st store.Store, lm llm.Completer) ([]retrieve.QueryTransform, error) {
+	var out []retrieve.QueryTransform
+	for _, s := range specs {
+		needLLM := s.Type == "rewrite" || s.Type == "multi_query" || s.Type == "hyde"
+		if needLLM && lm == nil {
+			return nil, fmt.Errorf("transform %q needs an LLM: set RAG_LLM_URL", s.Type)
+		}
+		switch s.Type {
+		case "rm3":
+			out = append(out, retrieve.RM3{Store: st, FeedbackDocs: s.FeedbackDocs, Terms: s.Terms, OrigWeight: s.OrigWeight})
+		case "rewrite":
+			out = append(out, retrieve.Rewrite{LLM: lm})
+		case "multi_query":
+			out = append(out, retrieve.MultiQuery{LLM: lm, N: s.N})
+		case "hyde":
+			out = append(out, retrieve.HyDE{LLM: lm})
+		default:
+			return nil, fmt.Errorf("unknown transform %q (want rm3, rewrite, multi_query, hyde)", s.Type)
+		}
+	}
+	return out, nil
+}
+
+func filters(specs []StageSpec) ([]retrieve.Filter, error) {
+	var out []retrieve.Filter
+	for _, s := range specs {
+		switch s.Type {
+		case "min_score":
+			out = append(out, retrieve.MinScore{Min: s.Min})
+		case "per_doc":
+			out = append(out, retrieve.PerDoc{Max: s.Max})
+		case "mmr":
+			out = append(out, retrieve.MMR{Lambda: s.Lambda, K: s.K})
+		default:
+			return nil, fmt.Errorf("unknown filter %q (want min_score, per_doc, mmr)", s.Type)
+		}
+	}
+	return out, nil
+}
+
+func contextBuilder(c *ContextSpec, rs *rerankerSet) (*assemble.Builder, error) {
+	if c == nil {
+		return nil, nil
+	}
+	b := &assemble.Builder{MaxTokens: c.MaxTokens, Order: assemble.Order(c.Order)}
+	switch b.Order {
+	case "", assemble.ByRank, assemble.Edges:
+	default:
+		return nil, fmt.Errorf("unknown context order %q (want rank or edges)", c.Order)
+	}
+	if c.CompressWith != "" {
+		r, err := rs.get(c.CompressWith)
+		if err != nil {
+			return nil, err
+		}
+		b.Compress = &assemble.Compressor{Reranker: r, Min: c.CompressMin}
+	}
+	return b, nil
 }
 
 // LoadSpecs reads a JSON array of Specs.
@@ -118,16 +214,18 @@ func (rs *rerankerSet) stats() string {
 	return strings.Join(parts, "; ")
 }
 
-// pipelines builds one pipeline per spec over a shared embedder and store.
-func pipelines(specs []Spec, emb embed.Embedder, st store.Store, rs *rerankerSet) ([]*retrieve.Pipeline, error) {
+// pipelines builds one pipeline per spec over a shared embedder and store,
+// plus the context builders of specs that define one.
+func pipelines(specs []Spec, emb embed.Embedder, st store.Store, rs *rerankerSet, lm llm.Completer) ([]*retrieve.Pipeline, map[string]*assemble.Builder, error) {
 	var out []*retrieve.Pipeline
+	ctxs := map[string]*assemble.Builder{}
 	for _, s := range specs {
 		if s.Name == "" {
-			return nil, fmt.Errorf("config with mode %q has no name", s.Mode)
+			return nil, nil, fmt.Errorf("config with mode %q has no name", s.Mode)
 		}
 		m, err := retrieve.ParseMode(s.Mode)
 		if err != nil {
-			return nil, fmt.Errorf("config %q: %w", s.Name, err)
+			return nil, nil, fmt.Errorf("config %q: %w", s.Name, err)
 		}
 		p := &retrieve.Pipeline{
 			Name: s.Name, Embedder: emb, Store: st, Mode: m, Candidates: s.Candidates,
@@ -137,13 +235,29 @@ func pipelines(specs []Spec, emb embed.Embedder, st store.Store, rs *rerankerSet
 		if s.Reranker != "" {
 			r, err := rs.get(s.Reranker)
 			if err != nil {
-				return nil, fmt.Errorf("config %q: %w", s.Name, err)
+				return nil, nil, fmt.Errorf("config %q: %w", s.Name, err)
 			}
 			p.Reranker, p.RerankerName = r, s.Reranker
 		}
+		if p.Transforms, err = transforms(s.Transforms, st, lm); err != nil {
+			return nil, nil, fmt.Errorf("config %q: %w", s.Name, err)
+		}
+		if p.PreRerank, err = filters(s.PreRerank); err != nil {
+			return nil, nil, fmt.Errorf("config %q: %w", s.Name, err)
+		}
+		if p.PostRerank, err = filters(s.PostRerank); err != nil {
+			return nil, nil, fmt.Errorf("config %q: %w", s.Name, err)
+		}
+		b, err := contextBuilder(s.Context, rs)
+		if err != nil {
+			return nil, nil, fmt.Errorf("config %q: %w", s.Name, err)
+		}
+		if b != nil {
+			ctxs[s.Name] = b
+		}
 		out = append(out, p)
 	}
-	return out, nil
+	return out, ctxs, nil
 }
 
 // selectBest returns the spec whose config has the highest mean primary

@@ -61,6 +61,17 @@ func (ix *Index) Add(text string) int {
 	return slot
 }
 
+// IDF is the BM25 inverse document frequency of an already-tokenized term
+// (0 for terms not in the index).
+func (ix *Index) IDF(term string) float64 {
+	df := float64(len(ix.postings[term]))
+	if df == 0 {
+		return 0
+	}
+	n := float64(len(ix.docLen))
+	return math.Log(1 + (n-df+0.5)/(df+0.5))
+}
+
 // Len is the number of indexed slots.
 func (ix *Index) Len() int { return len(ix.docLen) }
 
@@ -82,12 +93,18 @@ func (ix *Index) Search(query string, k int, allow func(int) bool) []Result {
 		return nil
 	}
 	scores := map[int]float64{}
-	seen := map[string]bool{}
+	// Query-term frequency: a term repeated in the query counts that many
+	// times (as in Lucene, which scores each occurrence as its own clause).
+	// Query expansion (RM3) relies on this to weight terms.
+	qtf := map[string]int{}
+	var order []string
 	for _, t := range Tokenize(query) {
-		if seen[t] {
-			continue
+		if qtf[t] == 0 {
+			order = append(order, t)
 		}
-		seen[t] = true
+		qtf[t]++
+	}
+	for _, t := range order {
 		pl := ix.postings[t]
 		if len(pl) == 0 {
 			continue
@@ -100,7 +117,7 @@ func (ix *Index) Search(query string, k int, allow func(int) bool) []Result {
 			}
 			tf := float64(p.tf)
 			norm := ix.p.K1 * (1 - ix.p.B + ix.p.B*float64(ix.docLen[p.doc])/avgdl)
-			scores[p.doc] += idf * tf * (ix.p.K1 + 1) / (tf + norm)
+			scores[p.doc] += float64(qtf[t]) * idf * tf * (ix.p.K1 + 1) / (tf + norm)
 		}
 	}
 	c := topk.Collector{K: k}

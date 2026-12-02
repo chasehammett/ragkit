@@ -122,6 +122,12 @@ func LoadSciFact(dir, split string) (*Dataset, error) {
 		return nil, err
 	}
 	ds.Evidence, ds.Slice = evidence, slice
+	ds.Unanswerable = map[string]string{}
+	for qid, text := range queries {
+		if len(evidence[qid]) == 0 {
+			ds.Unanswerable[qid] = text
+		}
+	}
 	return ds, nil
 }
 

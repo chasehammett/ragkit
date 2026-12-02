@@ -60,6 +60,13 @@ type Pipeline struct {
 	// Alpha is the dense weight for FusionConvex: alpha*dense + (1-alpha)*lexical
 	// on per-query min-max normalized scores. Default 0.5.
 	Alpha float64
+
+	// Transforms rewrite or expand the query before retrieval (pre-retrieval).
+	Transforms []QueryTransform
+	// PreRerank filters run on fused candidates before reranking.
+	PreRerank []Filter
+	// PostRerank filters run after reranking.
+	PostRerank []Filter
 }
 
 // Fusion selects how hybrid lists are combined.
@@ -76,6 +83,7 @@ const (
 
 // Timing breaks down where a query spent its time.
 type Timing struct {
+	Pre      time.Duration `json:"pre_ns"`
 	Embed    time.Duration `json:"embed_ns"`
 	Retrieve time.Duration `json:"retrieve_ns"`
 	Rerank   time.Duration `json:"rerank_ns"`
@@ -84,8 +92,10 @@ type Timing struct {
 
 // Result is ranked hits plus timing.
 type Result struct {
-	Hits   []core.Hit `json:"hits"`
-	Timing Timing     `json:"timing"`
+	// Queries are what was actually searched after pre-retrieval.
+	Queries []Query    `json:"queries"`
+	Hits    []core.Hit `json:"hits"`
+	Timing  Timing     `json:"timing"`
 }
 
 func (p *Pipeline) defaults() Pipeline {
@@ -140,6 +150,12 @@ func (p *Pipeline) Describe() string {
 			d += fmt.Sprintf(" rrf(k=%g, w=%g:%g)", c.RRFK, c.DenseWeight, c.LexicalWeight)
 		}
 	}
+	for _, t := range c.Transforms {
+		d = t.String() + " -> " + d
+	}
+	for _, f := range c.PreRerank {
+		d += " | " + f.String()
+	}
 	if c.Reranker != nil {
 		name := c.RerankerName
 		if name == "" {
@@ -147,10 +163,21 @@ func (p *Pipeline) Describe() string {
 		}
 		d += fmt.Sprintf(" + %s@%d", name, c.RerankDepth)
 	}
+	for _, f := range c.PostRerank {
+		d += " | " + f.String()
+	}
 	return d
 }
 
-// Search returns the top k chunks for query.
+// Search runs the full pipeline for query and returns the top k chunks:
+//
+//  1. pre-retrieval:  Transforms turn the query into one or more Queries
+//  2. retrieval:      each Query runs dense and/or lexical search, fused per
+//     Mode/Fusion; multiple Queries are fused with RRF
+//  3. post-retrieval: PreRerank filters (score floors, per-document caps, MMR)
+//  4. reranking:      a cross-encoder rescores the head of the list
+//  5. post-rerank:    PostRerank filters (e.g. a relevance floor that lets
+//     the caller answer "nothing found")
 func (p *Pipeline) Search(ctx context.Context, query string, k int, f core.Filter) (Result, error) {
 	cfg := p.defaults()
 	start := time.Now()
@@ -169,64 +196,57 @@ func (p *Pipeline) Search(ctx context.Context, query string, k int, f core.Filte
 	}
 	n := max(cfg.Candidates, k)
 
-	var dense, lex []core.Hit
-	var denseErr, lexErr error
-	var wg sync.WaitGroup
-	if cfg.Mode != Lexical {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			t := time.Now()
-			vecs, err := cfg.Embedder.Embed(ctx, []string{query}, embed.Query)
-			res.Timing.Embed = time.Since(t)
-			if err != nil {
-				denseErr = err
-				return
-			}
-			dense, denseErr = cfg.Store.VectorSearch(ctx, vecs[0], n, f)
-		}()
+	// 1. Pre-retrieval.
+	t := time.Now()
+	queries, err := ApplyTransforms(ctx, cfg.Transforms, query)
+	if err != nil {
+		return res, err
 	}
-	if cfg.Mode != Dense {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			lex, lexErr = cfg.Store.LexicalSearch(ctx, query, n, f)
-		}()
-	}
-	wg.Wait()
-	if denseErr != nil {
-		return res, denseErr
-	}
-	if lexErr != nil {
-		return res, lexErr
-	}
-	res.Timing.Retrieve = time.Since(start) - res.Timing.Embed
+	res.Timing.Pre = time.Since(t)
+	res.Queries = queries
 
-	var cands []core.Hit
-	switch cfg.Mode {
-	case Dense:
-		cands = dense
-	case Lexical:
-		cands = lex
-	case Hybrid:
-		if cfg.Fusion == FusionConvex {
-			cands = Convex(cfg.Alpha, dense, lex)
-		} else {
-			cands = RRF(cfg.RRFK, []float64{cfg.DenseWeight, cfg.LexicalWeight}, dense, lex)
+	// 2. Retrieval, one fused list per query, then fused across queries.
+	var lists [][]core.Hit
+	var queryVec []float32
+	for i, q := range queries {
+		list, vec, embedT, err := cfg.firstStage(ctx, q, n, f)
+		if err != nil {
+			return res, err
 		}
-		if len(cands) > n {
-			cands = cands[:n]
+		res.Timing.Embed += embedT
+		if i == 0 {
+			queryVec = vec
 		}
+		lists = append(lists, list)
+	}
+	cands := lists[0]
+	if len(lists) > 1 {
+		cands = RRF(cfg.RRFK, nil, lists...)
+	}
+	if len(cands) > n {
+		cands = cands[:n]
+	}
+	res.Timing.Retrieve = time.Since(t) - res.Timing.Pre - res.Timing.Embed
+
+	// 3. Post-retrieval filtering and scoring.
+	st := State{Query: query, QueryVec: queryVec}
+	if cands, err = ApplyFilters(ctx, cfg.PreRerank, st, cands); err != nil {
+		return res, err
 	}
 
+	// 4. Reranking.
 	if cfg.Reranker != nil && len(cands) > 0 {
 		t := time.Now()
-		var err error
 		cands, err = RerankHead(ctx, cfg.Reranker, query, cands, cfg.RerankDepth)
 		if err != nil {
 			return res, err
 		}
 		res.Timing.Rerank = time.Since(t)
+	}
+
+	// 5. Post-rerank filtering.
+	if cands, err = ApplyFilters(ctx, cfg.PostRerank, st, cands); err != nil {
+		return res, err
 	}
 
 	if len(cands) > k {
@@ -235,6 +255,57 @@ func (p *Pipeline) Search(ctx context.Context, query string, k int, f core.Filte
 	res.Hits = cands
 	res.Timing.Total = time.Since(start)
 	return res, nil
+}
+
+// firstStage runs dense and/or lexical search for one query and fuses them.
+// It returns the query embedding (nil for lexical-only or HyDE queries).
+func (p Pipeline) firstStage(ctx context.Context, q Query, n int, f core.Filter) ([]core.Hit, []float32, time.Duration, error) {
+	var dense, lex []core.Hit
+	var vec []float32
+	var embedT time.Duration
+	var denseErr, lexErr error
+	var wg sync.WaitGroup
+	if p.Mode != Lexical {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			t := time.Now()
+			vecs, err := p.Embedder.Embed(ctx, []string{q.Dense}, q.DenseKind)
+			embedT = time.Since(t)
+			if err != nil {
+				denseErr = err
+				return
+			}
+			if q.DenseKind == embed.Query {
+				vec = vecs[0]
+			}
+			dense, denseErr = p.Store.VectorSearch(ctx, vecs[0], n, f)
+		}()
+	}
+	if p.Mode != Dense {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			lex, lexErr = p.Store.LexicalSearch(ctx, q.Lexical, n, f)
+		}()
+	}
+	wg.Wait()
+	if denseErr != nil {
+		return nil, nil, embedT, denseErr
+	}
+	if lexErr != nil {
+		return nil, nil, embedT, lexErr
+	}
+	switch p.Mode {
+	case Dense:
+		return dense, vec, embedT, nil
+	case Lexical:
+		return lex, vec, embedT, nil
+	}
+	if p.Fusion == FusionConvex {
+		return Convex(p.Alpha, dense, lex), vec, embedT, nil
+	}
+	return RRF(p.RRFK, []float64{p.DenseWeight, p.LexicalWeight}, dense, lex), vec, embedT, nil
 }
 
 // RerankHead rescores the first depth candidates with r and sorts them by

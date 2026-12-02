@@ -6,6 +6,7 @@ path is identical whether it points at this, vLLM, TEI, or Ollama:
   POST /v1/embeddings   OpenAI-compatible  {"model", "input": [...]}
   POST /rerank          TEI-compatible     {"query", "texts": [...]}
   POST /v1/rerank       Cohere/Jina/vLLM   {"model", "query", "documents": [...], "top_n"}
+  POST /v1/chat/completions  OpenAI-compatible, only if LLM_MODEL is set (greedy decoding)
 
 Dev only. In production, run TEI or vLLM instead.
 
@@ -14,6 +15,7 @@ Dev only. In production, run TEI or vLLM instead.
     uvicorn server:app --port 8089
 """
 
+import math
 import os
 
 from fastapi import FastAPI
@@ -55,8 +57,11 @@ class TEIRerankReq(BaseModel):
 
 @app.post("/rerank")
 def rerank_tei(req: TEIRerankReq):
+    # CrossEncoder.predict returns raw logits for these models. Match TEI:
+    # sigmoid unless raw_scores is requested.
     scores = reranker.predict([(req.query, t) for t in req.texts], batch_size=32)
-    return [{"index": i, "score": float(s)} for i, s in enumerate(scores)]
+    conv = (lambda x: float(x)) if req.raw_scores else (lambda x: 1 / (1 + math.exp(-float(x))))
+    return [{"index": i, "score": conv(s)} for i, s in enumerate(scores)]
 
 
 class CohereRerankReq(BaseModel):
@@ -77,3 +82,36 @@ def rerank_cohere(req: CohereRerankReq):
     if req.top_n:
         results = results[: req.top_n]
     return {"model": RERANK_MODEL, "results": results}
+
+
+LLM_MODEL = os.environ.get("LLM_MODEL")
+_llm = None
+
+
+class ChatReq(BaseModel):
+    model: str | None = None
+    messages: list[dict]
+    max_tokens: int | None = None
+    temperature: float | None = None
+
+
+@app.post("/v1/chat/completions")
+def chat(req: ChatReq):
+    global _llm
+    if not LLM_MODEL:
+        from fastapi import HTTPException
+
+        raise HTTPException(404, "set LLM_MODEL to enable chat")
+    import torch
+    from transformers import AutoModelForCausalLM, AutoTokenizer
+
+    if _llm is None:
+        tok = AutoTokenizer.from_pretrained(LLM_MODEL)
+        model = AutoModelForCausalLM.from_pretrained(LLM_MODEL, dtype=torch.float32).eval()
+        _llm = (tok, model)
+    tok, model = _llm
+    x = tok.apply_chat_template(req.messages, add_generation_prompt=True, return_tensors="pt", return_dict=True)
+    with torch.no_grad():
+        y = model.generate(**x, max_new_tokens=req.max_tokens or 160, do_sample=False)
+    text = tok.decode(y[0][x["input_ids"].shape[1]:], skip_special_tokens=True)
+    return {"model": LLM_MODEL, "choices": [{"index": 0, "message": {"role": "assistant", "content": text}}]}

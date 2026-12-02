@@ -78,7 +78,10 @@ func (c *Client) batch(ctx context.Context, query string, docs []string) ([]floa
 	var body any
 	switch c.Format {
 	case FormatTEI, "":
-		body = map[string]any{"query": query, "texts": docs, "truncate": true}
+		// raw_scores: TEI applies a sigmoid by default; asking for raw
+		// logits keeps one score scale across TEI and other servers, which
+		// matters once thresholds (MinScore, compression) are tuned on it.
+		body = map[string]any{"query": query, "texts": docs, "truncate": true, "raw_scores": true}
 	case FormatCohere:
 		body = map[string]any{"model": c.Model, "query": query, "documents": docs, "top_n": len(docs)}
 	default:

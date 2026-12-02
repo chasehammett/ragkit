@@ -8,6 +8,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/chasehammett/ragkit/internal/assemble"
 	"github.com/chasehammett/ragkit/internal/chunk"
 	"github.com/chasehammett/ragkit/internal/embed"
 	"github.com/chasehammett/ragkit/internal/lexical"
@@ -35,6 +36,13 @@ type Config struct {
 	Mode                     string
 	Candidates               int
 	APIKey                   string
+
+	// PipelineFile is a JSON config file (the same schema as `rag eval
+	// --config-file`); its first entry configures search, ask, and serve.
+	// A config chosen by tuning deploys unchanged. Rerankers named in it
+	// resolve through Rerankers ("name=url,...") plus "default" = RerankURL.
+	PipelineFile string
+	Rerankers    string
 }
 
 // LoadConfig reads the environment through getenv (os.Getenv in production).
@@ -80,6 +88,8 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		Mode:         get("RAG_MODE", "hybrid"),
 		Candidates:   num("RAG_CANDIDATES", 50),
 		APIKey:       getenv("RAG_API_KEY"),
+		PipelineFile: getenv("RAG_PIPELINE"),
+		Rerankers:    getenv("RAG_RERANKERS"),
 	}
 	if _, ok := embed.Prefixes[c.EmbedPrefix]; !ok {
 		errs = append(errs, fmt.Sprintf("RAG_EMBED_PREFIX=%q must be one of bge, e5, nomic, none", c.EmbedPrefix))
@@ -183,4 +193,39 @@ func (c Config) Pipeline(name string, mode retrieve.Mode, emb embed.Embedder, s 
 		p.Reranker = r
 	}
 	return p, nil
+}
+
+// Serving builds the pipeline (and context builder, possibly nil) used by
+// search, ask, and serve: from PipelineFile when set, else from RAG_MODE and
+// RAG_RERANK_URL.
+func (c Config) Serving(name string, emb embed.Embedder, st store.Store) (*retrieve.Pipeline, *assemble.Builder, error) {
+	if c.PipelineFile == "" {
+		m, _ := retrieve.ParseMode(c.Mode)
+		p, _ := c.Pipeline(name, m, emb, st, false)
+		p.Reranker = c.Reranker()
+		return p, nil, nil
+	}
+	specs, err := LoadSpecs(c.PipelineFile)
+	if err != nil {
+		return nil, nil, err
+	}
+	urls, err := ParseRerankers(c.Rerankers)
+	if err != nil {
+		return nil, nil, err
+	}
+	if c.RerankURL != "" {
+		if _, ok := urls["default"]; !ok {
+			urls["default"] = c.RerankURL
+		}
+	}
+	rs := &rerankerSet{urls: urls, format: rerank.Format(c.RerankFormat)}
+	pipes, ctxs, err := pipelines(specs[:1], emb, st, rs, c.LLM())
+	if err != nil {
+		return nil, nil, err
+	}
+	pipes[0].Name = name
+	if pipes[0].Candidates == 0 {
+		pipes[0].Candidates = c.Candidates
+	}
+	return pipes[0], ctxs[specs[0].Name], nil
 }

@@ -15,6 +15,7 @@ import (
 	"strings"
 	"sync"
 
+	"github.com/chasehammett/ragkit/internal/assemble"
 	"github.com/chasehammett/ragkit/internal/core"
 	"github.com/chasehammett/ragkit/internal/ingest"
 	"github.com/chasehammett/ragkit/internal/llm"
@@ -26,6 +27,8 @@ type Server struct {
 	Pipeline *retrieve.Pipeline
 	Indexer  *ingest.Indexer
 	LLM      llm.Completer // nil disables /v1/ask
+	// Context assembles retrieved chunks for /v1/ask (nil = rank order, no budget).
+	Context *assemble.Builder
 	// Persist, if set, runs after every write (e.g. saving a Memory store).
 	Persist func() error
 	// APIKey, if set, is required as "Authorization: Bearer <key>".
@@ -112,7 +115,7 @@ func (s *Server) ask(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	ans, err := Ask(r.Context(), s.Pipeline, s.LLM, q.Query, q.K, q.Filter)
+	ans, err := Ask(r.Context(), s.Pipeline, s.LLM, s.Context, q.Query, q.K, q.Filter)
 	if err != nil {
 		s.fail(w, err)
 		return

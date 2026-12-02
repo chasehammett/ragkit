@@ -2,9 +2,8 @@ package server
 
 import (
 	"context"
-	"fmt"
-	"strings"
 
+	"github.com/chasehammett/ragkit/internal/assemble"
 	"github.com/chasehammett/ragkit/internal/core"
 	"github.com/chasehammett/ragkit/internal/llm"
 	"github.com/chasehammett/ragkit/internal/retrieve"
@@ -14,27 +13,43 @@ const answerSystem = `Answer the question using only the numbered sources.
 Cite every claim with the source number in brackets, like [2].
 If the sources do not contain the answer, say you could not find it in the provided documents. Do not guess.`
 
-// Answer is a grounded response with the sources it was given.
+// NotFound is returned, without calling the LLM, when retrieval leaves no
+// passages (for example because a post-rerank MinScore filtered them all).
+const NotFound = "I could not find this in the provided documents."
+
+// Answer is a grounded response with the context it was given.
 type Answer struct {
-	Answer  string          `json:"answer"`
-	Sources []core.Hit      `json:"sources"`
-	Timing  retrieve.Timing `json:"timing"`
+	Answer  string             `json:"answer"`
+	Sources []assemble.Passage `json:"sources"`
+	Timing  retrieve.Timing    `json:"timing"`
+	Tokens  int                `json:"context_tokens"`
 }
 
-// Ask retrieves k chunks and asks the LLM to answer from them with citations.
-func Ask(ctx context.Context, p *retrieve.Pipeline, c llm.Completer, question string, k int, f core.Filter) (Answer, error) {
+// Ask retrieves k chunks, assembles them into a context with b (nil = all
+// hits in rank order, no budget), and asks the LLM to answer from it with
+// citations. If nothing survives retrieval and assembly, it returns
+// NotFound without an LLM call.
+func Ask(ctx context.Context, p *retrieve.Pipeline, c llm.Completer, b *assemble.Builder, question string, k int, f core.Filter) (Answer, error) {
 	res, err := p.Search(ctx, question, k, f)
 	if err != nil {
 		return Answer{}, err
 	}
-	var b strings.Builder
-	for i, h := range res.Hits {
-		fmt.Fprintf(&b, "[%d] %s\n%s\n\n", i+1, h.Chunk.Title, h.Chunk.Text)
+	if b == nil {
+		b = &assemble.Builder{}
 	}
-	fmt.Fprintf(&b, "Question: %s", question)
-	text, err := c.Complete(ctx, answerSystem, b.String())
+	cx, err := b.Build(ctx, question, res.Hits)
 	if err != nil {
 		return Answer{}, err
 	}
-	return Answer{Answer: text, Sources: res.Hits, Timing: res.Timing}, nil
+	out := Answer{Sources: cx.Passages, Timing: res.Timing, Tokens: cx.Tokens}
+	if len(cx.Passages) == 0 {
+		out.Answer = NotFound
+		return out, nil
+	}
+	text, err := c.Complete(ctx, answerSystem, cx.Text()+"\n\nQuestion: "+question)
+	if err != nil {
+		return Answer{}, err
+	}
+	out.Answer = text
+	return out, nil
 }

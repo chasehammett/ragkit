@@ -38,7 +38,7 @@ func (r *Report) Markdown(w io.Writer, ds *Dataset, failures int) error {
 	b.WriteString("| config | " + strings.Join(metrics, " | ") + " | 95% CI | Δ vs base | p | p (Holm) | W/L/T | p50 | p95 |\n")
 	b.WriteString("|---" + strings.Repeat("|---:", len(metrics)+7) + "|\n")
 	for _, c := range r.Configs {
-		fmt.Fprintf(&b, "| %s |", c.Name)
+		fmt.Fprintf(&b, "| %s |", cell(c.Name))
 		for _, m := range metrics {
 			fmt.Fprintf(&b, " %.4f |", c.Mean[m])
 		}
@@ -68,11 +68,39 @@ func (r *Report) Markdown(w io.Writer, ds *Dataset, failures int) error {
 		}
 		b.WriteString("\n|---" + strings.Repeat("|---:", len(slices)) + "|\n")
 		for _, c := range r.Configs {
-			fmt.Fprintf(&b, "| %s |", c.Name)
+			fmt.Fprintf(&b, "| %s |", cell(c.Name))
 			for _, s := range slices {
 				fmt.Fprintf(&b, " %.4f |", c.BySlice[s][o.Primary])
 			}
 			b.WriteString("\n")
+		}
+	}
+
+	var withCtx, withAbs []ConfigResult
+	for _, c := range r.Configs {
+		if _, ok := c.Mean["ctx_tokens"]; ok {
+			withCtx = append(withCtx, c)
+		}
+		if c.Abstain != nil {
+			withAbs = append(withAbs, c)
+		}
+	}
+	if len(withCtx) > 0 {
+		fmt.Fprintf(&b, "\n## Assembled context (top %d chunks)\n\n", o.ContextK)
+		b.WriteString("ctx_evrecall: share of annotated evidence sentences present in the text handed to the LLM.\n\n")
+		b.WriteString("| config | ctx_evrecall | mean tokens | evidence per 100 tokens |\n|---|---:|---:|---:|\n")
+		for _, c := range withCtx {
+			fmt.Fprintf(&b, "| %s | %.4f | %.0f | %.3f |\n", cell(c.Name), c.Mean["ctx_evrecall"], c.Mean["ctx_tokens"],
+				safeDiv(100*c.Mean["ctx_evrecall"], c.Mean["ctx_tokens"]))
+		}
+	}
+	if len(withAbs) > 0 {
+		fmt.Fprintf(&b, "\n## Abstention (%d unanswerable queries)\n\n", withAbs[0].Abstain.Unanswerable)
+		b.WriteString("Can the top hit's score tell answerable from unanswerable queries? AUROC 0.5 = no signal, 1.0 = perfect. ")
+		b.WriteString("Declined = share of unanswerable queries below the threshold that still keeps 90% of answerable ones.\n\n")
+		b.WriteString("| config | AUROC | declined @ 90% kept | threshold |\n|---|---:|---:|---:|\n")
+		for _, c := range withAbs {
+			fmt.Fprintf(&b, "| %s | %.3f | %.3f | %.4g |\n", cell(c.Name), c.Abstain.AUROC, c.Abstain.DeclinedAtRec90, c.Abstain.Threshold90)
 		}
 	}
 
@@ -180,3 +208,6 @@ func runTag(name string) string {
 		return r
 	}, name)
 }
+
+// cell escapes a value for a markdown table cell.
+func cell(s string) string { return strings.ReplaceAll(s, "|", `\|`) }

@@ -12,6 +12,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/chasehammett/ragkit/internal/assemble"
 	"github.com/chasehammett/ragkit/internal/chunk"
 	"github.com/chasehammett/ragkit/internal/core"
 	"github.com/chasehammett/ragkit/internal/embed"
@@ -29,6 +30,12 @@ func (e echoLLM) Complete(_ context.Context, sys, user string) (string, error) {
 }
 
 type failStore struct{ store.Store }
+
+type failRerank struct{}
+
+func (failRerank) Rerank(context.Context, string, []string) ([]float64, error) {
+	return nil, errors.New("down")
+}
 
 func (failStore) DeleteDocument(context.Context, string) error { return errors.New("db down") }
 
@@ -149,6 +156,11 @@ func TestFailures(t *testing.T) {
 	}
 	s.Pipeline.Mode = retrieve.Lexical
 	s.LLM = echoLLM{err: errors.New("llm down")}
+	// Nothing retrieved: decline without calling the (broken) LLM.
+	if w := do(t, h, "POST", "/v1/ask", `{"query":"x"}`, true); w.Code != 200 || !strings.Contains(w.Body.String(), NotFound) {
+		t.Fatal(w.Code, w.Body.String())
+	}
+	s.Pipeline.Store.Upsert(context.Background(), []core.Chunk{{ID: "z", DocID: "z", Text: "x marks the spot", Embedding: make([]float32, 64)}})
 	if w := do(t, h, "POST", "/v1/ask", `{"query":"x"}`, true); w.Code != 500 {
 		t.Fatal(w.Code)
 	}
@@ -175,8 +187,20 @@ func TestFailures(t *testing.T) {
 func TestAskDirect(t *testing.T) {
 	m := store.NewMemory(lexical.Params{})
 	m.Upsert(context.Background(), []core.Chunk{{ID: "a", DocID: "a", Title: "T", Text: "body", Embedding: []float32{1}}})
-	ans, err := Ask(context.Background(), &retrieve.Pipeline{Store: m, Mode: retrieve.Lexical}, echoLLM{}, "body", 3, nil)
-	if err != nil || len(ans.Sources) != 1 {
+	p := &retrieve.Pipeline{Store: m, Mode: retrieve.Lexical}
+	ans, err := Ask(context.Background(), p, echoLLM{}, nil, "body", 3, nil)
+	if err != nil || len(ans.Sources) != 1 || ans.Sources[0].N != 1 || ans.Tokens == 0 {
 		t.Fatal(ans, err)
+	}
+	// Nothing survives the post-rerank floor: decline without calling the LLM.
+	p.PostRerank = []retrieve.Filter{retrieve.MinScore{Min: 1e9}}
+	ans, err = Ask(context.Background(), p, echoLLM{err: errors.New("must not be called")}, nil, "body", 3, nil)
+	if err != nil || ans.Answer != NotFound || len(ans.Sources) != 0 {
+		t.Fatal(ans, err)
+	}
+	p.PostRerank = nil
+	b := &assemble.Builder{Compress: &assemble.Compressor{Reranker: failRerank{}}}
+	if _, err := Ask(context.Background(), p, echoLLM{}, b, "body", 3, nil); err == nil {
+		t.Fatal("assembly error")
 	}
 }

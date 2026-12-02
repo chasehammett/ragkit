@@ -19,6 +19,7 @@ import (
 	"github.com/chasehammett/ragkit/internal/embed"
 	"github.com/chasehammett/ragkit/internal/eval"
 	"github.com/chasehammett/ragkit/internal/ingest"
+	"github.com/chasehammett/ragkit/internal/llm"
 	"github.com/chasehammett/ragkit/internal/rerank"
 	"github.com/chasehammett/ragkit/internal/retrieve"
 	"github.com/chasehammett/ragkit/internal/server"
@@ -162,13 +163,20 @@ func cmdSearch(ctx context.Context, cfg Config, args []string, env Env) error {
 	if err != nil {
 		return err
 	}
+	explicit := false
+	fs.Visit(func(f *flag.Flag) { explicit = explicit || f.Name == "mode" || f.Name == "rerank" })
 	emb := env.embedder(cfg)
 	st, _, err := cfg.OpenStore(ctx, emb)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	p, err := cfg.Pipeline("search", m, emb, st, *rr)
+	var p *retrieve.Pipeline
+	if cfg.PipelineFile != "" && !explicit {
+		p, _, err = cfg.Serving("search", emb, st)
+	} else {
+		p, err = cfg.Pipeline("search", m, emb, st, *rr)
+	}
 	if err != nil {
 		return err
 	}
@@ -210,23 +218,24 @@ func cmdAsk(ctx context.Context, cfg Config, args []string, env Env) error {
 	if c == nil {
 		return errors.New("ask: set RAG_LLM_URL and RAG_LLM_MODEL")
 	}
-	m, _ := retrieve.ParseMode(cfg.Mode)
 	emb := env.embedder(cfg)
 	st, _, err := cfg.OpenStore(ctx, emb)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	p, _ := cfg.Pipeline("ask", m, emb, st, false)
-	p.Reranker = cfg.Reranker()
-	ans, err := server.Ask(ctx, p, c, q, *k, nil)
+	p, b, err := cfg.Serving("ask", emb, st)
+	if err != nil {
+		return err
+	}
+	ans, err := server.Ask(ctx, p, c, b, q, *k, nil)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintln(env.Stdout, ans.Answer)
 	fmt.Fprintln(env.Stdout, "\nSources:")
-	for i, h := range ans.Sources {
-		fmt.Fprintf(env.Stdout, "  [%d] %s %s\n", i+1, h.Chunk.ID, h.Chunk.Title)
+	for _, s := range ans.Sources {
+		fmt.Fprintf(env.Stdout, "  [%d] %s %s\n", s.N, s.ChunkID, s.Title)
 	}
 	return nil
 }
@@ -237,24 +246,25 @@ func cmdServe(ctx context.Context, cfg Config, args []string, env Env) error {
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
-	m, _ := retrieve.ParseMode(cfg.Mode)
 	emb := env.embedder(cfg)
 	st, save, err := cfg.OpenStore(ctx, emb)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	p, _ := cfg.Pipeline("serve", m, emb, st, false)
-	p.Reranker = cfg.Reranker()
+	p, b, err := cfg.Serving("serve", emb, st)
+	if err != nil {
+		return err
+	}
 	log := slog.New(slog.NewJSONHandler(env.Stderr, nil))
 	srv := &server.Server{
-		Pipeline: p, LLM: cfg.LLM(), Persist: save, APIKey: cfg.APIKey, Log: log,
+		Pipeline: p, Context: b, LLM: cfg.LLM(), Persist: save, APIKey: cfg.APIKey, Log: log,
 		Indexer: &ingest.Indexer{Splitter: cfg.Splitter(), Embedder: emb, Store: st},
 	}
 	if cfg.APIKey == "" {
 		log.Warn("RAG_API_KEY is not set; the API is unauthenticated")
 	}
-	log.Info("listening", "addr", *addr, "mode", m, "rerank", p.Reranker != nil, "ask", srv.LLM != nil)
+	log.Info("listening", "addr", *addr, "pipeline", p.Describe(), "ask", srv.LLM != nil)
 	serve := env.Serve
 	if serve == nil {
 		serve = listenAndServe
@@ -287,6 +297,7 @@ func cmdEval(ctx context.Context, cfg Config, args []string, env Env) error {
 	configFile := fs.String("config-file", "", "JSON array of pipeline specs (overrides --configs)")
 	rerankers := fs.String("rerankers", "", "named rerankers for config files: name=url,name=url (RAG_RERANK_URL is \"default\")")
 	cacheDir := fs.String("rerank-cache", "", "directory for persistent reranker score caches (one file per reranker name)")
+	llmCache := fs.String("llm-cache", "", "file for a persistent cache of LLM outputs used by query transforms")
 	baseline := fs.String("baseline", "", "config to compare against (default: first)")
 	index := fs.String("index", "", "memory index cache path (default: <data>/ragkit-eval.idx)")
 	out := fs.String("out", "", "write report.md, report.json, and TREC runs (runs/) to this directory")
@@ -297,6 +308,7 @@ func cmdEval(ctx context.Context, cfg Config, args []string, env Env) error {
 	workers := fs.Int("workers", 4, "concurrent queries")
 	depth := fs.Int("depth", 0, "chunks requested per query (default 50)")
 	failures := fs.Int("failures", 15, "misses to list in the report")
+	abstain := fs.Bool("abstain", true, "also search the dataset's unanswerable queries to measure abstention (scifact)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -317,6 +329,9 @@ func cmdEval(ctx context.Context, cfg Config, args []string, env Env) error {
 		return err
 	}
 	ds.Sample(*sample, *seed)
+	if !*abstain {
+		ds.Unanswerable = nil
+	}
 	if *limit > 0 && *limit < len(ds.QueryIDs) {
 		ds.QueryIDs = ds.QueryIDs[:*limit]
 	}
@@ -368,12 +383,21 @@ func cmdEval(ctx context.Context, cfg Config, args []string, env Env) error {
 		}
 	}
 
-	pipes, err := pipelines(specs, emb, st, rs)
+	lm := cfg.LLM()
+	if lm != nil && *llmCache != "" {
+		c, err := llm.OpenCache(lm, cfg.LLMModel, *llmCache)
+		if err != nil {
+			return err
+		}
+		defer c.Close()
+		lm = c
+	}
+	pipes, ctxs, err := pipelines(specs, emb, st, rs, lm)
 	if err != nil {
 		return err
 	}
 	fmt.Fprintf(env.Stderr, "evaluating %d configs on %d queries\n", len(pipes), len(ds.QueryIDs))
-	rep, err := eval.Run(ctx, ds, pipes, eval.Options{Baseline: *baseline, Workers: *workers, Depth: *depth})
+	rep, err := eval.Run(ctx, ds, pipes, eval.Options{Baseline: *baseline, Workers: *workers, Depth: *depth, Contexts: ctxs})
 	if err != nil {
 		return err
 	}

@@ -4,12 +4,15 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/chasehammett/ragkit/internal/assemble"
+	"github.com/chasehammett/ragkit/internal/core"
 	"github.com/chasehammett/ragkit/internal/retrieve"
 )
 
@@ -27,6 +30,11 @@ type Options struct {
 	Permutations int    // randomization-test permutations; default 10000
 	Resamples    int    // bootstrap resamples; default 2000
 	Seed         uint64
+	// Contexts optionally assigns a context builder to a config (by name).
+	// Its output is scored as ctx_evrecall (evidence sentences present in
+	// the assembled context) and ctx_tokens, using the top ContextK chunks.
+	Contexts map[string]*assemble.Builder
+	ContextK int // default 10
 }
 
 func (o Options) withDefaults() Options {
@@ -52,6 +60,9 @@ func (o Options) withDefaults() Options {
 	if o.Seed == 0 {
 		o.Seed = 42
 	}
+	if o.ContextK <= 0 {
+		o.ContextK = 10
+	}
 	return o
 }
 
@@ -60,8 +71,10 @@ type QueryResult struct {
 	QID     string             `json:"qid"`
 	Ranked  []string           `json:"ranked"` // top max(Ks) doc IDs
 	Metrics map[string]float64 `json:"metrics"`
-	Latency time.Duration      `json:"latency_ns"`
-	Rerank  time.Duration      `json:"rerank_ns"`
+	// TopScore is the final score of the top hit (NaN-free; 0 if no hits).
+	TopScore float64       `json:"top_score"`
+	Latency  time.Duration `json:"latency_ns"`
+	Rerank   time.Duration `json:"rerank_ns"`
 }
 
 // Comparison is a config's primary-metric delta against the baseline.
@@ -87,7 +100,9 @@ type ConfigResult struct {
 	VsBaseline *Comparison        `json:"vs_baseline,omitempty"`
 	// BySlice holds per-slice metric means when the dataset defines slices.
 	BySlice map[string]map[string]float64 `json:"by_slice,omitempty"`
-	Queries []QueryResult                 `json:"queries"`
+	// Abstain is set when the dataset has unanswerable queries.
+	Abstain *Abstention   `json:"abstain,omitempty"`
+	Queries []QueryResult `json:"queries"`
 }
 
 // Report is the full output of Run.
@@ -160,8 +175,24 @@ func Run(ctx context.Context, ds *Dataset, pipes []*retrieve.Pipeline, opt Optio
 						}
 						maps.Copy(metrics, EvidenceRecall(texts, ev, opt.Ks))
 					}
+					if b := opt.Contexts[p.Name]; b != nil {
+						head := res.Hits[:min(opt.ContextK, len(res.Hits))]
+						c, err := b.Build(ctx, ds.Queries[qid], head)
+						if err != nil {
+							errs <- fmt.Errorf("eval: config %q query %s: context: %w", p.Name, qid, err)
+							return
+						}
+						metrics["ctx_tokens"] = float64(c.Tokens)
+						if ev := ds.Evidence[qid]; len(ev) > 0 {
+							texts := make([]string, len(c.Passages))
+							for j, ps := range c.Passages {
+								texts[j] = ps.Text
+							}
+							metrics["ctx_evrecall"] = EvidenceRecall(texts, ev, []int{len(texts)})[fmt.Sprintf("evrecall@%d", len(texts))]
+						}
+					}
 					cr.Queries[i] = QueryResult{
-						QID: qid, Ranked: docs, Metrics: metrics,
+						QID: qid, Ranked: docs, Metrics: metrics, TopScore: topScore(res.Hits),
 						Latency: res.Timing.Total, Rerank: res.Timing.Rerank,
 					}
 				}
@@ -190,6 +221,13 @@ func Run(ctx context.Context, ds *Dataset, pipes []*retrieve.Pipeline, opt Optio
 			return nil, sendErr
 		}
 		aggregate(&cr, opt)
+		if len(ds.Unanswerable) > 0 {
+			ab, err := abstention(ctx, p, ds, cr.Queries)
+			if err != nil {
+				return nil, err
+			}
+			cr.Abstain = ab
+		}
 		if ds.Slice != nil {
 			cr.BySlice = sliceMeans(cr.Queries, ds.Slice)
 		}
@@ -293,4 +331,78 @@ func primaryComputable(primary string, ks []int) bool {
 		}
 	}
 	return false
+}
+
+func topScore(hits []core.Hit) float64 {
+	if len(hits) == 0 {
+		return math.Inf(-1)
+	}
+	return hits[0].Score
+}
+
+// Abstention measures whether a pipeline's top score separates answerable
+// from unanswerable queries, which is what a "no relevant results"
+// threshold relies on.
+type Abstention struct {
+	Unanswerable int `json:"unanswerable"`
+	// AUROC is the probability that a random answerable query's top score
+	// exceeds a random unanswerable one's (0.5 = no signal, 1 = perfect).
+	AUROC float64 `json:"auroc"`
+	// At the threshold that keeps 90% of answerable queries, the share of
+	// unanswerable queries that would be correctly declined.
+	Threshold90     float64 `json:"threshold_at_90_recall"`
+	DeclinedAtRec90 float64 `json:"declined_at_90_recall"`
+}
+
+func abstention(ctx context.Context, p *retrieve.Pipeline, ds *Dataset, answered []QueryResult) (*Abstention, error) {
+	ids := make([]string, 0, len(ds.Unanswerable))
+	for id := range ds.Unanswerable {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	var neg []float64
+	for _, id := range ids {
+		res, err := p.Search(ctx, ds.Unanswerable[id], 1, nil)
+		if err != nil {
+			return nil, fmt.Errorf("eval: config %q unanswerable %s: %w", p.Name, id, err)
+		}
+		neg = append(neg, topScore(res.Hits))
+	}
+	pos := make([]float64, len(answered))
+	for i, q := range answered {
+		pos[i] = q.TopScore
+	}
+	ab := &Abstention{Unanswerable: len(neg), AUROC: AUROC(pos, neg)}
+	sorted := append([]float64(nil), pos...)
+	sort.Float64s(sorted)
+	if len(sorted) > 0 {
+		ab.Threshold90 = sorted[int(math.Floor(0.1*float64(len(sorted))))]
+		declined := 0
+		for _, s := range neg {
+			if s < ab.Threshold90 {
+				declined++
+			}
+		}
+		ab.DeclinedAtRec90 = safeDiv(float64(declined), float64(len(neg)))
+	}
+	return ab, nil
+}
+
+// AUROC is the Mann-Whitney estimate of P(pos > neg), counting ties as 1/2.
+func AUROC(pos, neg []float64) float64 {
+	if len(pos) == 0 || len(neg) == 0 {
+		return 0.5
+	}
+	var wins float64
+	for _, a := range pos {
+		for _, b := range neg {
+			switch {
+			case a > b:
+				wins++
+			case a == b:
+				wins += 0.5
+			}
+		}
+	}
+	return wins / float64(len(pos)*len(neg))
 }

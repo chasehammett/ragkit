@@ -35,7 +35,15 @@ func TestBM25RanksAndScores(t *testing.T) {
 	if math.Abs(res[1].Score-want) > 1e-9 {
 		t.Fatalf("score %f want %f", res[1].Score, want)
 	}
-	// Repeated query terms count once; k caps results; allow filters.
+	// Repeated query terms count per occurrence (query-term frequency).
+	once, twice := ix.Search("fox", 10, nil), ix.Search("fox fox", 10, nil)
+	if math.Abs(twice[1].Score-2*once[1].Score) > 1e-12 {
+		t.Fatalf("qtf: %v vs %v", twice[1].Score, once[1].Score)
+	}
+	if ix.IDF("fox") != math.Log(2) || ix.IDF("zebra") != 0 {
+		t.Fatal("idf")
+	}
+	// k caps results; allow filters.
 	if r := ix.Search("fox fox dog", 1, nil); len(r) != 1 || r[0].Slot != 2 {
 		t.Fatalf("%+v", r)
 	}

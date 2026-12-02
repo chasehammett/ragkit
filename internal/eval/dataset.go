@@ -35,6 +35,11 @@ type Dataset struct {
 	// Slice, if set, assigns each query to a named group (e.g. SUPPORT vs
 	// CONTRADICT) so the report can break results down by it.
 	Slice map[string]string
+	// Unanswerable, if set, holds queries (id -> text) the corpus is believed
+	// not to answer. They get no ranking metrics; they are used to measure
+	// abstention: can the pipeline's top score tell them apart from
+	// answerable queries?
+	Unanswerable map[string]string
 }
 
 // Sample keeps n queries chosen uniformly at random with a fixed seed
