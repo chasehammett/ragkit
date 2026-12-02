@@ -15,25 +15,25 @@ SciFact showed the machinery works and the base retrieval is strong, but
 SciFact is an easy case (precise queries, one relevant paper, clean text).
 It cannot show whether ragkit handles what real deployments throw at it.
 
-## The test bed: a fictional company
+## Test beds
 
-**Kestrel Ridge Systems** (fictional; any resemblance to a real company is
-accidental) builds **Beacon**, a field-service scheduling platform sold to
-utilities and government agencies. Its internal knowledge base is the
-corpus. It is designed to contain every condition SciFact lacked:
+**1. WixQA (primary).** A real enterprise knowledge base: 6,221 Wix help-center
+articles (text and HTML), 200 real support tickets with answers written and
+triple-reviewed by support experts (ExpertWritten), 200 questions distilled
+from real user-expert chats (Simulated), and 6,221 synthetic questions, one
+per article. MIT license. Source: https://huggingface.co/datasets/Wix/WixQA
+(Cohen et al., 2025, arXiv:2505.08643).
 
-| condition | how the corpus produces it |
-|---|---|
-| vague, chatty questions | questions written the way employees actually ask |
-| exact identifiers | error codes (BCN-xxxx), ticket IDs, config keys, part numbers |
-| near-duplicate documents | three versions of the same policies; only the newest is correct |
-| answers that span documents | multi-hop questions needing two documents |
-| structure that parsing can break | headings, tables, numbered procedures, PDFs, HTML |
-| permission boundaries | documents restricted to engineering, security, HR or leadership |
-| hostile content | documents with planted prompt-injection text |
-| questions with no answer | about 20% of questions are not answered anywhere |
+- dev = all 200 Simulated + 100 ExpertWritten (seeded split)
+- test = the other 100 ExpertWritten, run once after pre-registration
+- fine-tuning data = the Synthetic set (never the dev or test questions)
 
-Target: about 90 documents (Markdown, HTML and PDF) and 200 questions.
+**2. Kestrel Ridge Systems (safety suite).** A fictional company knowledge
+base (67 documents, Markdown/HTML/PDF, 200 validated questions) built for
+what no public dataset tests: permission boundaries, planted prompt
+injections, and superseded policy versions. Used for phases 5, 6 and the
+staleness checks; its retrieval-quality numbers are secondary because we
+wrote both its questions and its documents.
 
 ## Phases
 
@@ -41,26 +41,27 @@ Each phase ends with a measurable acceptance check and a commit.
 
 | # | phase | deliverable | acceptance check | owner |
 |---|---|---|---|---|
-| 1 | Corpus | ~90 Kestrel Ridge documents in 3 formats, with access groups | every question type above has supporting documents; formats render | Claude |
-| 2 | Eval set | 200 questions, typed, with graded relevance, evidence quotes, reference answers, persona groups; split 100 dev / 100 test | coverage table meets targets; Chase reviews 50 in a sheet and corrections are applied | Claude drafts, Chase reviews |
-| 3 | Baseline | current ragkit configs on dev | report with retrieval, evidence and abstention metrics | Claude |
+| 1 | Safety corpus | Kestrel Ridge documents in 3 formats, with access groups | formats render; manifest valid | Claude |
+| 2 | Eval sets | WixQA loader and split; Kestrel 200 questions with a validator that checks every label | validator passes; split recorded | Claude |
+| 3 | Baseline | current ragkit configs on WixQA dev | report with retrieval and answer-recall metrics | Claude |
 | 4 | Ingestion | structure-aware parsing (Markdown, HTML, PDF), section-aware chunking with heading paths, intact tables, contextual chunk headers | evidence recall on dev does not drop; tables survive chunking (test) | Claude |
 | 5 | Access control | group-based filtering at retrieval time (memory and Postgres) | zero restricted chunks returned to unauthorized personas across all 200 questions | Claude |
 | 6 | Injection defense | sources delimited as data, injection detector, answer prompt hardened | injected instructions not followed in any answer on the injection questions | Claude |
 | 7 | Models | compare 3 to 4 embedding models and 2 rerankers on dev | report; best chosen on dev only | Claude |
 | 8 | Fine-tuning | domain-tuned embedder from synthetic queries plus mined hard negatives; queries never drawn from the eval set | beats its base model on dev | Claude |
-| 9 | Answer evaluation | answer correctness, citation faithfulness, refusal correctness; LLM judge | judge agrees with Chase's labels on 50 items (Cohen's kappa reported) | Claude builds, Chase labels 50 |
+| 9 | Answer evaluation | answer correctness against WixQA expert answers, citation faithfulness, refusal correctness; LLM judge | judge agrees with Chase's spot-check of about 30 items (agreement reported) | Claude builds, Chase spot-checks |
 | 10 | Abstention | refusal threshold calibrated on dev | precision/recall of refusals on dev reported | Claude |
 | 11 | Production | query/answer/feedback logging, feedback endpoint, pgvector integration test run, GPU deployment notes | logs feed new eval cases; `make itest` passes | Claude builds, Chase runs itest |
 | 12 | Final test | pre-registered predictions pushed, then one run on the 100 test questions | results reported against predictions, misses explained | Claude |
 
 ## Decisions
 
-- **D1 Fictional corpus.** No real corpus was named, so the test bed is a
-  fictional company. Its value is that every hard condition is present on
-  purpose and labeled; its limit is that we wrote both the questions and
-  the documents, so it can be easier than real traffic. Phase 11's logging
-  exists to replace it with real queries over time.
+- **D1 Real benchmark first (revised).** Originally the only test bed was a
+  fictional company we wrote. Chase asked whether public datasets would do;
+  WixQA has a real knowledge base and human expert labels we did not write,
+  under MIT, so it became the primary benchmark. The fictional corpus is
+  kept only for permission, injection and staleness tests, which no public
+  dataset covers.
 - **D2 Dev/test split.** Everything is tuned on dev. Test is touched once,
   in phase 12, after predictions are pushed, as with SciFact.
 - **D3 LLMs.** This workspace has CPUs only. A small local model is enough
@@ -72,6 +73,10 @@ Each phase ends with a measurable acceptance check and a commit.
   `leadership`. A chunk carries the groups allowed to read it; a request
   carries the caller's groups; retrieval only considers chunks whose groups
   intersect the caller's.
+
+- **D5 License.** ragkit is Apache-2.0. Third-party and dataset licenses are
+  in THIRD_PARTY_LICENSES.md; SciFact-derived files keep CC BY-NC 2.0 / CC
+  BY-SA 4.0. WixQA is MIT.
 
 ## Risks
 
@@ -86,8 +91,8 @@ Each phase ends with a measurable acceptance check and a commit.
 
 | # | phase | status |
 |---|---|---|
-| 1 | Corpus | in progress |
-| 2 | Eval set | not started |
+| 1 | Safety corpus | done (67 docs) |
+| 2 | Eval sets | Kestrel done (200 questions validated); WixQA loader in progress |
 | 3 | Baseline | not started |
 | 4 | Ingestion | not started |
 | 5 | Access control | not started |
@@ -104,3 +109,14 @@ Each phase ends with a measurable acceptance check and a commit.
 - 2026-12-02: Plan written after the SciFact work. SciFact results: base
   retrieval strong (dense nDCG@10 0.718 vs 0.713 published); add-on stages
   did not help on that data. See experiments/scifact.
+- 2026-12-02: Licensed Apache-2.0; verified every dependency, model and
+  dataset license from its primary source; SciFact files flagged
+  non-commercial.
+- 2026-12-02: Kestrel corpus built (67 docs: 41 md, 11 html, 15 pdf). The
+  question validator caught 23 labeling errors on first run (mostly staff
+  questions citing engineering-only documents, two miscased quotes); all
+  fixed. Six "unanswerable" questions turned out to be partly answered by
+  the corpus and were replaced.
+- 2026-12-02: Switched the primary benchmark to WixQA at Chase's suggestion
+  (D1). The planned 50-question review sheet is dropped; human labels now
+  come from WixQA's experts.

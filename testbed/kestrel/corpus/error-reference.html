@@ -1,0 +1,318 @@
+<!DOCTYPE html>
+<html xmlns="http://www.w3.org/1999/xhtml" lang="" xml:lang="">
+<head>
+  <meta charset="utf-8" />
+  <meta name="generator" content="pandoc" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=yes" />
+  <title>Beacon API error code reference</title>
+  <style>
+    html {
+      color: #1a1a1a;
+      background-color: #fdfdfd;
+    }
+    body {
+      margin: 0 auto;
+      max-width: 36em;
+      padding-left: 50px;
+      padding-right: 50px;
+      padding-top: 50px;
+      padding-bottom: 50px;
+      hyphens: auto;
+      overflow-wrap: break-word;
+      text-rendering: optimizeLegibility;
+      font-kerning: normal;
+    }
+    @media (max-width: 600px) {
+      body {
+        font-size: 0.9em;
+        padding: 12px;
+      }
+      h1 {
+        font-size: 1.8em;
+      }
+    }
+    @media print {
+      html {
+        background-color: white;
+      }
+      body {
+        background-color: transparent;
+        color: black;
+        font-size: 12pt;
+      }
+      p, h2, h3 {
+        orphans: 3;
+        widows: 3;
+      }
+      h2, h3, h4 {
+        page-break-after: avoid;
+      }
+    }
+    p {
+      margin: 1em 0;
+    }
+    a {
+      color: #1a1a1a;
+    }
+    a:visited {
+      color: #1a1a1a;
+    }
+    img {
+      max-width: 100%;
+    }
+    h1, h2, h3, h4, h5, h6 {
+      margin-top: 1.4em;
+    }
+    h5, h6 {
+      font-size: 1em;
+      font-style: italic;
+    }
+    h6 {
+      font-weight: normal;
+    }
+    ol, ul {
+      padding-left: 1.7em;
+      margin-top: 1em;
+    }
+    li > ol, li > ul {
+      margin-top: 0;
+    }
+    blockquote {
+      margin: 1em 0 1em 1.7em;
+      padding-left: 1em;
+      border-left: 2px solid #e6e6e6;
+      color: #606060;
+    }
+    code {
+      font-family: Menlo, Monaco, Consolas, 'Lucida Console', monospace;
+      font-size: 85%;
+      margin: 0;
+      hyphens: manual;
+    }
+    pre {
+      margin: 1em 0;
+      overflow: auto;
+    }
+    pre code {
+      padding: 0;
+      overflow: visible;
+      overflow-wrap: normal;
+    }
+    .sourceCode {
+     background-color: transparent;
+     overflow: visible;
+    }
+    hr {
+      background-color: #1a1a1a;
+      border: none;
+      height: 1px;
+      margin: 1em 0;
+    }
+    table {
+      margin: 1em 0;
+      border-collapse: collapse;
+      width: 100%;
+      overflow-x: auto;
+      display: block;
+      font-variant-numeric: lining-nums tabular-nums;
+    }
+    table caption {
+      margin-bottom: 0.75em;
+    }
+    tbody {
+      margin-top: 0.5em;
+      border-top: 1px solid #1a1a1a;
+      border-bottom: 1px solid #1a1a1a;
+    }
+    th {
+      border-top: 1px solid #1a1a1a;
+      padding: 0.25em 0.5em 0.25em 0.5em;
+    }
+    td {
+      padding: 0.125em 0.5em 0.25em 0.5em;
+    }
+    header {
+      margin-bottom: 4em;
+      text-align: center;
+    }
+    #TOC li {
+      list-style: none;
+    }
+    #TOC ul {
+      padding-left: 1.3em;
+    }
+    #TOC > ul {
+      padding-left: 0;
+    }
+    #TOC a:not(:hover) {
+      text-decoration: none;
+    }
+    code{white-space: pre-wrap;}
+    span.smallcaps{font-variant: small-caps;}
+    div.columns{display: flex; gap: min(4vw, 1.5em);}
+    div.column{flex: auto; overflow-x: auto;}
+    div.hanging-indent{margin-left: 1.5em; text-indent: -1.5em;}
+    /* The extra [class] is a hack that increases specificity enough to
+       override a similar rule in reveal.js */
+    ul.task-list[class]{list-style: none;}
+    ul.task-list li input[type="checkbox"] {
+      font-size: inherit;
+      width: 0.8em;
+      margin: 0 0.8em 0.2em -1.6em;
+      vertical-align: middle;
+    }
+    .display.math{display: block; text-align: center; margin: 0.5rem auto;}
+  </style>
+  <style>body{font-family:Helvetica,Arial,sans-serif;max-width:780px;margin:32px auto;line-height:1.45}table{border-collapse:collapse}td,th{border:1px solid #999;padding:4px 8px}</style>
+</head>
+<body>
+<header id="title-block-header">
+<h1 class="title">Beacon API error code reference</h1>
+</header>
+<h1 id="beacon-api-error-code-reference">Beacon API error code
+reference</h1>
+<p>Every Beacon API error returns a JSON body with <code>code</code>,
+<code>name</code>, <code>message</code> and <code>request_id</code>.
+Quote the <code>request_id</code> when you contact support.</p>
+<table>
+<thead>
+<tr class="header">
+<th>Code</th>
+<th>Name</th>
+<th>HTTP status</th>
+<th>Meaning</th>
+<th>What to do</th>
+</tr>
+</thead>
+<tbody>
+<tr class="odd">
+<td>BCN-1001</td>
+<td><code>invalid_token</code></td>
+<td>401</td>
+<td>The access token is missing, malformed, or expired.</td>
+<td>Request a new token with the client credentials flow. Tokens last 60
+minutes.</td>
+</tr>
+<tr class="even">
+<td>BCN-1002</td>
+<td><code>insufficient_scope</code></td>
+<td>403</td>
+<td>The token lacks the scope the endpoint requires.</td>
+<td>Request a token with the scope listed for the endpoint, for example
+jobs:write.</td>
+</tr>
+<tr class="odd">
+<td>BCN-1007</td>
+<td><code>client_secret_expired</code></td>
+<td>401</td>
+<td>The client secret is past its 90-day lifetime.</td>
+<td>Rotate the secret in the admin console under Integrations &gt;
+Clients.</td>
+</tr>
+<tr class="even">
+<td>BCN-1013</td>
+<td><code>tenant_suspended</code></td>
+<td>403</td>
+<td>The tenant is suspended for billing or compliance reasons.</td>
+<td>Contact your Kestrel Ridge account manager. Support cannot lift a
+suspension.</td>
+</tr>
+<tr class="odd">
+<td>BCN-1020</td>
+<td><code>validation_failed</code></td>
+<td>422</td>
+<td>One or more fields failed validation.</td>
+<td>The response body lists each failing field under errors[].</td>
+</tr>
+<tr class="even">
+<td>BCN-1024</td>
+<td><code>job_not_found</code></td>
+<td>404</td>
+<td>No work order exists with that ID in this tenant.</td>
+<td>Check the tenant and the ID. IDs are not shared across tenants.</td>
+</tr>
+<tr class="odd">
+<td>BCN-1031</td>
+<td><code>dispatch_window_closed</code></td>
+<td>409</td>
+<td>The job's dispatch window has already started.</td>
+<td>Reschedule the job or widen the window before assigning a crew.</td>
+</tr>
+<tr class="even">
+<td>BCN-1042</td>
+<td><code>sync_backlog_exceeded</code></td>
+<td>503</td>
+<td>A mobile device has more than 5,000 unsynced operations queued.</td>
+<td>The device must sync over Wi-Fi before new jobs are accepted. See
+the BCN-1042 runbook.</td>
+</tr>
+<tr class="odd">
+<td>BCN-1049</td>
+<td><code>attachment_too_large</code></td>
+<td>413</td>
+<td>An attachment exceeds 25 MB.</td>
+<td>Compress the file or upload it through the bulk attachments
+endpoint, which accepts up to 250 MB.</td>
+</tr>
+<tr class="even">
+<td>BCN-1057</td>
+<td><code>crew_double_booked</code></td>
+<td>409</td>
+<td>The crew already holds an overlapping assignment.</td>
+<td>Pass allow_overlap=true only if the crew can split. Otherwise pick
+another crew.</td>
+</tr>
+<tr class="odd">
+<td>BCN-1063</td>
+<td><code>webhook_signature_mismatch</code></td>
+<td>400</td>
+<td>The X-Beacon-Signature header does not match the payload.</td>
+<td>Recompute the HMAC-SHA256 over the raw body with the current signing
+secret.</td>
+</tr>
+<tr class="even">
+<td>BCN-1071</td>
+<td><code>tenant_over_quota</code></td>
+<td>429</td>
+<td>The tenant exceeded its monthly job quota.</td>
+<td>Quota resets on the first day of the month, UTC. Ask your account
+manager about a higher tier.</td>
+</tr>
+<tr class="odd">
+<td>BCN-1079</td>
+<td><code>rate_limited</code></td>
+<td>429</td>
+<td>The client exceeded 600 requests per minute.</td>
+<td>Back off and honor the Retry-After header.</td>
+</tr>
+<tr class="even">
+<td>BCN-1088</td>
+<td><code>solver_timeout</code></td>
+<td>504</td>
+<td>The scheduling solver did not finish within 30 seconds.</td>
+<td>Reduce the batch to 500 jobs or fewer, or use the asynchronous solve
+endpoint.</td>
+</tr>
+<tr class="odd">
+<td>BCN-1090</td>
+<td><code>data_residency_violation</code></td>
+<td>403</td>
+<td>The request would move data outside the tenant's residency
+region.</td>
+<td>Use the regional endpoint that matches the tenant (us-west or
+us-east).</td>
+</tr>
+<tr class="even">
+<td>BCN-1095</td>
+<td><code>import_row_limit</code></td>
+<td>413</td>
+<td>A CSV import exceeds 50,000 rows.</td>
+<td>Split the file. See known issue KI-121.</td>
+</tr>
+</tbody>
+</table>
+<p>Codes in the BCN-10xx range are client-side or tenant conditions.
+Server faults use BCN-5xxx and are always safe to retry with
+backoff.</p>
+</body>
+</html>
