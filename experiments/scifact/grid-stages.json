@@ -1,0 +1,202 @@
+[
+ {
+  "name": "lexical",
+  "mode": "lexical"
+ },
+ {
+  "name": "lexical+rm3",
+  "mode": "lexical",
+  "transforms": [
+   {
+    "type": "rm3"
+   }
+  ]
+ },
+ {
+  "name": "convex",
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "convex+rm3",
+  "transforms": [
+   {
+    "type": "rm3"
+   }
+  ],
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "convex|per-doc1",
+  "pre_rerank": [
+   {
+    "type": "per_doc",
+    "max": 1
+   }
+  ],
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "convex|mmr0.9",
+  "pre_rerank": [
+   {
+    "type": "mmr",
+    "lambda": 0.9,
+    "k": 10
+   }
+  ],
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "convex|mmr0.7",
+  "pre_rerank": [
+   {
+    "type": "mmr",
+    "lambda": 0.7,
+    "k": 10
+   }
+  ],
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "convex|mmr0.5",
+  "pre_rerank": [
+   {
+    "type": "mmr",
+    "lambda": 0.5,
+    "k": 10
+   }
+  ],
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "convex+minilm@10",
+  "reranker": "minilm",
+  "rerank_depth": 10,
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "convex+bge@10",
+  "reranker": "bge",
+  "rerank_depth": 10,
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "ctx:full",
+  "context": {},
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "ctx:budget300",
+  "context": {
+   "max_tokens": 300
+  },
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "ctx:compress-4",
+  "context": {
+   "compress_with": "minilm",
+   "compress_min": -4
+  },
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "ctx:compress-2",
+  "context": {
+   "compress_with": "minilm",
+   "compress_min": -2
+  },
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "ctx:compress+0",
+  "context": {
+   "compress_with": "minilm",
+   "compress_min": 0
+  },
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "ctx:compress+2",
+  "context": {
+   "compress_with": "minilm",
+   "compress_min": 2
+  },
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "ctx:budget150",
+  "context": {
+   "max_tokens": 150
+  },
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "ctx:budget400",
+  "context": {
+   "max_tokens": 400
+  },
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "ctx:budget650",
+  "context": {
+   "max_tokens": 650
+  },
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "ctx:budget1000",
+  "context": {
+   "max_tokens": 1000
+  },
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "ctx:compress-4+edges",
+  "context": {
+   "compress_with": "minilm",
+   "compress_min": -4,
+   "order": "edges"
+  },
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ }
+]

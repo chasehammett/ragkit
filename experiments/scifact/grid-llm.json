@@ -1,0 +1,63 @@
+[
+ {
+  "name": "dense",
+  "mode": "dense"
+ },
+ {
+  "name": "dense+rewrite",
+  "mode": "dense",
+  "transforms": [
+   {
+    "type": "rewrite"
+   }
+  ]
+ },
+ {
+  "name": "dense+multi-query3",
+  "mode": "dense",
+  "transforms": [
+   {
+    "type": "multi_query",
+    "n": 3
+   }
+  ]
+ },
+ {
+  "name": "dense+hyde",
+  "mode": "dense",
+  "transforms": [
+   {
+    "type": "hyde"
+   }
+  ]
+ },
+ {
+  "name": "convex",
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "convex+multi-query3",
+  "transforms": [
+   {
+    "type": "multi_query",
+    "n": 3
+   }
+  ],
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ },
+ {
+  "name": "convex+hyde",
+  "transforms": [
+   {
+    "type": "hyde"
+   }
+  ],
+  "mode": "hybrid",
+  "fusion": "convex",
+  "alpha": 0.6
+ }
+]

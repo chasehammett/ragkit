@@ -18,47 +18,56 @@ query ──┬──▶ embed ─▶ vector search (cosine) ──┐ │
             └───────────────────────────────────┘
 ```
 
-## Benchmark: BEIR SciFact
+## Results on SciFact
 
-5,183 scientific abstracts, 300 test queries, CPU only. Embedder
-`BAAI/bge-small-en-v1.5`, 200-word chunks, exact search. Full reports in
-[docs/benchmarks](docs/benchmarks).
+Measured with the original expert-annotated SciFact release, tuned on
+training claims only, and tested once on dev against a
+[pre-registration](experiments/scifact/PREREGISTRATION.md) pushed before the
+dev run. Every number is re-scored by an independent scorer (ir_measures).
 
-**All 300 queries, 50 candidates, small reranker (`ms-marco-MiniLM-L6-v2`)**
+- **The baselines reproduce published numbers:** dense bge-small 0.718
+  nDCG@10 (model card: 0.713), BM25 0.666 (BEIR paper: 0.665).
+- **Tuned hybrid fusion** (convex, alpha 0.6) beat dense by +0.023 on train
+  and +0.014 on dev, which is not significant on 188 claims.
+  [RESULTS.md](experiments/scifact/RESULTS.md)
+- **Reranking** did not improve ranking, but it is the best "is anything
+  relevant here?" signal: abstention AUROC 0.84 vs 0.70 for retrieval
+  scores. [STAGES.md](experiments/scifact/STAGES.md)
+- **HyDE, multi-query, rewrite, RM3, MMR and per-document caps** all hurt on
+  SciFact, where queries are already precise claims with one relevant
+  paper. Each one is measured, with the reason it hurt.
+- **Context assembly:** at equal tokens, whole top passages beat
+  sentence-level compression above about 250 tokens.
+- **Labels change conclusions:** BEIR's citation-based labels count 38% of
+  pairs that have no evidence. Under them, the ranking of configs flips.
 
-| config | nDCG@10 | MRR@10 | R@10 | R@20 | Δ vs dense (p) |
-|---|---:|---:|---:|---:|---:|
-| dense | 0.718 | 0.688 | 0.834 | 0.874 | baseline |
-| lexical (BM25) | 0.669 | 0.634 | 0.797 | 0.836 | -0.048 (0.011) |
-| hybrid | 0.710 | 0.675 | 0.840 | 0.893 | -0.007 (0.52) |
-| dense+rerank | 0.701 | 0.669 | 0.826 | 0.881 | -0.016 (0.23) |
-| hybrid+rerank | 0.703 | 0.673 | 0.823 | 0.887 | -0.015 (0.33) |
+Learn the whole thing from zero: [docs/learn](docs/learn).
 
-**First 100 queries, 20 candidates, reranker comparison**
+## Pipeline stages
 
-| config | nDCG@10 | MRR@10 | R@5 |
-|---|---:|---:|---:|
-| dense | 0.709 | 0.679 | 0.740 |
-| hybrid | 0.690 | 0.655 | 0.721 |
-| hybrid + MiniLM-L6 rerank (22M) | 0.726 | 0.699 | 0.802 |
-| hybrid + bge-reranker-base (278M) | **0.736** | **0.701** | **0.808** |
+`Pipeline.Search` runs five stages; every one is configured in the same JSON
+spec used for evaluation and serving.
 
-What this shows:
+| stage | options | spec field |
+|---|---|---|
+| 1. pre-retrieval | `rm3`, `rewrite`, `multi_query`, `hyde` | `transforms` |
+| 2. retrieval | `dense`, `lexical`, `hybrid` with `rrf` or `convex` fusion | `mode`, `fusion`, `alpha`, `rrf_k`, `candidates` |
+| 3. post-retrieval | `min_score`, `per_doc`, `mmr` | `pre_rerank` |
+| 4. reranking | any TEI or Cohere-format cross-encoder, head-only depth | `reranker`, `rerank_depth` |
+| 5. post-rerank and assembly | `min_score` floor (abstain), token budget, sentence compression, edge ordering | `post_rerank`, `context` |
 
-- **The numbers are trustworthy.** Dense matches the model card's SciFact
-  score (0.713) and BM25 matches the BEIR paper (0.665) within half a point.
-  Every metric was recomputed with pytrec_eval; max difference 5.6e-16.
-- **Hybrid buys recall, not ranking, here.** Best recall@20 of any first stage
-  (0.893), but nDCG@10 is a wash against dense on scientific text. On
-  corpora full of identifiers and jargon BM25 matters more; measure yours.
-- **Reranker quality and candidate depth both matter.** The 22M MS MARCO
-  reranker hurts slightly at 50 candidates (not significant) and lifts hybrid
-  by +0.036 at 20 (not significance-tested). bge-reranker-base
-  beats hybrid alone by +0.046 nDCG@10 (p=0.042, 22 wins / 9 losses). Against
-  dense it is +0.027 but not significant on 100 queries, so a full-set run on
-  a GPU is the next measurement before making it the default.
-- CPU rerank latency (2 to 15 s/query here) is not representative; TEI or
-  vLLM on a GPU runs 20 to 50 pairs in tens of milliseconds.
+```json
+[{"name": "prod", "mode": "hybrid", "fusion": "convex", "alpha": 0.6,
+  "reranker": "bge", "rerank_depth": 10,
+  "post_rerank": [{"type": "min_score", "min": 0.35}],
+  "context": {"max_tokens": 1000, "order": "edges"}}]
+```
+
+`rag eval --config-file grid.json` compares any number of these;
+`RAG_PIPELINE=pipeline.json` makes `rag search`, `rag ask` and `rag serve`
+run exactly the first one, so the config you measured is the config you
+ship. When nothing survives the post-rerank floor, `ask` returns "I could
+not find this in the provided documents." without calling the LLM.
 
 ## Quick start (self-hosted)
 
@@ -85,6 +94,12 @@ bin/rag eval --data ./data/scifact --out reports/scifact
 
 # Pick configs and the baseline to compare against:
 bin/rag eval --data ./data/mine --configs dense,hybrid,hybrid+rerank --baseline dense
+
+# The original SciFact release (evidence-based labels, abstention), a JSON
+# grid of configs, named rerankers, and resumable score/LLM caches:
+bin/rag eval --format scifact --data raw/scifact/data --split train --sample 300 \
+  --config-file grid.json --rerankers bge=http://localhost:8090 \
+  --rerank-cache cache/rerank --llm-cache cache/llm.jsonl --select best.json --out reports/x
 
 # No labels? Generate a test set from your own corpus with an LLM:
 bin/rag synth --corpus my-corpus.jsonl --n 300 --out ./data/mine
@@ -136,10 +151,11 @@ Re-ingesting a document ID replaces all of its chunks. `filter` matches chunk
   part numbers, and rare terms; BM25 catches them. Reciprocal Rank Fusion
   (k=60) combines the two lists by rank, so their incomparable score scales
   don't matter. Weights are configurable per list.
-- **Rerank the top 50.** A cross-encoder reads query and passage together and
-  is much more precise than a bi-encoder, but too slow for the whole corpus.
-  It cannot recover documents the first stage missed, so first-stage recall@50
-  is the ceiling; the eval report shows both.
+- **Rerank the head, not everything.** A cross-encoder reads query and
+  passage together, but it is too slow for the whole corpus, so it rescores
+  the top `rerank_depth` candidates (default: all 50) and the rest keep
+  first-stage order. It cannot recover documents the first stage missed.
+  On SciFact, depth 10 beat 20 and 30 for both rerankers tested.
 - **Asymmetric prefixes.** bge, e5, and nomic models are trained with
   query/passage instructions; `RAG_EMBED_PREFIX` sets them. Skipping them
   costs recall.
@@ -172,6 +188,7 @@ All via `RAG_*` environment variables; see [.env.example](.env.example).
 | `RAG_CHUNK_WORDS` / `_OVERLAP` | 200 / 30 | |
 | `RAG_MODE` / `RAG_CANDIDATES` | `hybrid` / 50 | |
 | `RAG_API_KEY` | unset | bearer token for `serve` |
+| `RAG_PIPELINE` / `RAG_RERANKERS` | unset | JSON pipeline spec for search/ask/serve; named rerankers `name=url,...` |
 
 ## Development
 
@@ -195,8 +212,10 @@ internal/lexical     BM25
 internal/store       Store interface; Memory (exact) and Postgres (pgvector)
 internal/retrieve    dense / lexical / hybrid RRF pipeline with optional rerank
 internal/rerank      TEI and Cohere-format rerank client
-internal/eval        metrics, BEIR loader, runner, significance tests, report, synth
+internal/eval        metrics, BEIR + SciFact loaders, runner, significance, abstention, report, TREC runs, synth
+internal/assemble    context assembly: token budget, sentence compression, ordering
 internal/llm         chat completions client
 internal/server      HTTP API and grounded answers
-devtools/            dev model server, SciFact downloader, pytrec_eval cross-check
+devtools/            dev model server (+ local LLM), SciFact downloader, independent scorers
+experiments/scifact  pre-registration, results, stage experiments, config grids
 ```
