@@ -219,3 +219,9 @@ internal/server      HTTP API and grounded answers
 devtools/            dev model server (+ local LLM), SciFact downloader, independent scorers
 experiments/scifact  pre-registration, results, stage experiments, config grids
 ```
+
+## License
+
+Apache-2.0; see [LICENSE](LICENSE) and [NOTICE](NOTICE). Files derived from
+the SciFact dataset keep its Creative Commons licenses (the original release
+is non-commercial); see [THIRD_PARTY_LICENSES.md](THIRD_PARTY_LICENSES.md).
