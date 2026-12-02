@@ -69,12 +69,54 @@ run exactly the first one, so the config you measured is the config you
 ship. When nothing survives the post-rerank floor, `ask` returns "I could
 not find this in the provided documents." without calling the LLM.
 
-## Quick start (self-hosted)
+## Run it on your computer
+
+Needs Go 1.26+ (Go downloads the pinned 1.27.4 toolchain itself), Python
+3.11+, and `make`. Works on Apple Silicon Macs (macOS 14+) and Linux;
+PyTorch publishes no Intel Mac wheels, so Intel Macs need the Docker path
+below. No Docker, database or API key needed for this path. If
+`python3 --version` is older than 3.11 (the macOS default often is):
+`brew install python@3.12` and use `make setup PY=python3.12`.
 
 ```sh
-docker compose up -d                          # pgvector + TEI embedder + TEI reranker
+git clone https://github.com/chasehammett/ragkit.git && cd ragkit
+make check            # build + vet + unit tests
+make setup            # Python venv for the dev model server (PyTorch is the big download)
+
+# Terminal 1: embedder + reranker. First start downloads the models (~200 MB).
+make devserver        # :8089, uses the Mac GPU (mps) when available
+
+# Terminal 2:
+make wixqa-data       # WixQA benchmark, ~60 MB, MIT license
+make wixqa-quick      # 30 questions, 3 configs: a few minutes
+```
+
+The first eval embeds all 17,279 WixQA chunks and caches the index in
+`data/wixqa/ragkit-eval.idx`; later runs reuse it. That took about 20
+minutes on a 2-core CPU; a Mac GPU is much faster.
+
+To reproduce the full Phase 3 baseline (6 configs, 300 questions, both
+rerankers), also run `make devserver-bge` in a third terminal, then
+`make wixqa`. Results land in `reports/wixqa-dev/report.md`; compare with
+`experiments/wixqa/README.md`. Running on `mps` can move scores in the third
+decimal; `DEVICE=cpu make devserver` reproduces the committed numbers
+exactly.
+
+Search your own documents with the same model server:
+
+```sh
+export RAG_EMBED_URL=http://localhost:8089/v1 RAG_EMBED_PREFIX=bge \
+       RAG_RERANK_URL=http://localhost:8089 RAG_RERANK_FORMAT=tei
+bin/rag ingest --dir ./my-docs                # .md / .txt, recursively
+bin/rag search "how do we rotate the signing keys"
+```
+
+## Quick start (self-hosted, Docker)
+
+```sh
+make up                                       # pgvector + TEI embedder + TEI reranker
 cp .env.example .env && set -a && . ./.env && set +a
-go build -o bin/rag ./cmd/rag
+make build
 
 bin/rag ingest --dir ./my-docs                # .md / .txt, recursively
 bin/rag search "how do we rotate the signing keys"
@@ -83,8 +125,10 @@ RAG_LLM_URL=http://localhost:8000/v1 RAG_LLM_MODEL=Qwen/Qwen3-30B-A3B bin/rag as
 bin/rag serve --addr :8080
 ```
 
-Without `RAG_DATABASE_URL`, everything runs on a file-backed in-memory index
-(`RAG_INDEX`, default `ragkit.idx`); no database needed.
+`make up` picks the TEI image for your CPU: `cpu-arm64-1.9` on Apple
+Silicon, `cpu-1.9` on x86. Without `RAG_DATABASE_URL`, everything runs on a
+file-backed in-memory index (`RAG_INDEX`, default `ragkit.idx`); no
+database needed.
 
 ## Evaluating retrieval
 
@@ -197,8 +241,9 @@ make test      # unit tests with -race
 make cover     # coverage
 make lint      # go vet + staticcheck
 make vuln      # govulncheck on the built binary
-make itest     # Postgres/pgvector integration test (docker compose up -d db first)
+make itest     # Postgres/pgvector integration test (make up first)
 make devserver # Python model server on :8089 for local runs without Docker
+make help      # every target
 ```
 
 Layout:
@@ -212,13 +257,18 @@ internal/lexical     BM25
 internal/store       Store interface; Memory (exact) and Postgres (pgvector)
 internal/retrieve    dense / lexical / hybrid RRF pipeline with optional rerank
 internal/rerank      TEI and Cohere-format rerank client
-internal/eval        metrics, BEIR + SciFact loaders, runner, significance, abstention, report, TREC runs, synth
+internal/eval        metrics, BEIR + SciFact + WixQA loaders, runner, significance, abstention, report, TREC runs, synth
 internal/assemble    context assembly: token budget, sentence compression, ordering
 internal/llm         chat completions client
 internal/server      HTTP API and grounded answers
 devtools/            dev model server (+ local LLM), SciFact downloader, independent scorers
 experiments/scifact  pre-registration, results, stage experiments, config grids
+experiments/wixqa    primary benchmark: baseline configs, reports, results
+testbed/kestrel      fictional company corpus + 200 questions for ACL, injection and staleness tests
+docs/PLAN.md         improvement plan, decisions and status
 ```
+
+What changed, what broke and why: [CHANGELOG.md](CHANGELOG.md).
 
 ## License
 

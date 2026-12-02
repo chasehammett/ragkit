@@ -6,3 +6,4 @@ reports/
 .env
 __pycache__/
 testbed/kestrel/corpus/*.tmp.html
+.venv/

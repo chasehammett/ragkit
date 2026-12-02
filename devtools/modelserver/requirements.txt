@@ -1,0 +1,8 @@
+# Dev model server for ragkit. Python 3.11+ (PyTorch 2.15 requires it).
+# macOS: Apple Silicon on macOS 14+ (PyTorch ships no Intel Mac wheels).
+# Versions are the ones the committed benchmarks were run with.
+fastapi==0.165.0
+uvicorn==0.54.0
+sentence-transformers==6.3.0
+transformers==5.25.0
+torch==2.15.0

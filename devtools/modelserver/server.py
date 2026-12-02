@@ -10,7 +10,8 @@ path is identical whether it points at this, vLLM, TEI, or Ollama:
 
 Dev only. In production, run TEI or vLLM instead.
 
-  pip install sentence-transformers fastapi uvicorn
+  python3 -m venv .venv && .venv/bin/pip install -r requirements.txt   (or: make setup)
+  DEVICE=auto|cpu|mps|cuda   (auto picks cuda, then Apple's mps, then cpu)
   EMBED_MODEL=BAAI/bge-small-en-v1.5 RERANK_MODEL=cross-encoder/ms-marco-MiniLM-L6-v2 \
     uvicorn server:app --port 8089
 """
@@ -26,10 +27,27 @@ EMBED_MODEL = os.environ.get("EMBED_MODEL", "BAAI/bge-small-en-v1.5")
 RERANK_MODEL = os.environ.get("RERANK_MODEL", "cross-encoder/ms-marco-MiniLM-L6-v2")
 MAX_LEN = int(os.environ.get("MAX_LEN", "512"))
 
+
+def pick_device() -> str:
+    want = os.environ.get("DEVICE", "auto")
+    if want != "auto":
+        return want
+    import torch
+
+    if torch.cuda.is_available():
+        return "cuda"
+    if getattr(torch.backends, "mps", None) and torch.backends.mps.is_available():
+        return "mps"
+    return "cpu"
+
+
+DEVICE = pick_device()
+print(f"modelserver: device={DEVICE} embed={EMBED_MODEL} rerank={RERANK_MODEL}", flush=True)
+
 app = FastAPI()
-embedder = SentenceTransformer(EMBED_MODEL, device="cpu")
+embedder = SentenceTransformer(EMBED_MODEL, device=DEVICE)
 embedder.max_seq_length = MAX_LEN
-reranker = CrossEncoder(RERANK_MODEL, device="cpu", max_length=MAX_LEN)
+reranker = CrossEncoder(RERANK_MODEL, device=DEVICE, max_length=MAX_LEN)
 
 
 class EmbedReq(BaseModel):
