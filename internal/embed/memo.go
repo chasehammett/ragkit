@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"time"
 )
 
 // Memo caches query embeddings in memory so that evaluating many pipeline
@@ -52,6 +53,21 @@ func (e *Memo) Embed(ctx context.Context, texts []string, kind Kind) ([][]float3
 	for j, i := range missIdx {
 		out[i] = vecs[j]
 		e.m[miss[j]] = vecs[j]
+	}
+	return out, nil
+}
+
+// Warm embeds each query text once, one at a time, and returns how long
+// each took. Later Embed calls for these texts hit the cache, so every
+// pipeline evaluated afterwards is timed without query embedding.
+func (e *Memo) Warm(ctx context.Context, texts []string) ([]time.Duration, error) {
+	out := make([]time.Duration, 0, len(texts))
+	for _, t := range texts {
+		start := time.Now()
+		if _, err := e.Embed(ctx, []string{t}, Query); err != nil {
+			return nil, err
+		}
+		out = append(out, time.Since(start))
 	}
 	return out, nil
 }

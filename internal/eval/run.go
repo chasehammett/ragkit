@@ -35,6 +35,11 @@ type Options struct {
 	// the assembled context) and ctx_tokens, using the top ContextK chunks.
 	Contexts map[string]*assemble.Builder
 	ContextK int // default 10
+	// ServeK is how many chunks the answer endpoint sends to the LLM by
+	// default (server and CLI `ask` use 6). served_recall@ServeK scores
+	// those chunks as they are, without the dedupe-to-documents step, so
+	// it measures what actually reaches the model.
+	ServeK int
 }
 
 func (o Options) withDefaults() Options {
@@ -62,6 +67,9 @@ func (o Options) withDefaults() Options {
 	}
 	if o.ContextK <= 0 {
 		o.ContextK = 10
+	}
+	if o.ServeK <= 0 {
+		o.ServeK = 6
 	}
 	return o
 }
@@ -113,6 +121,13 @@ type Report struct {
 	Chunks  int            `json:"chunks"`
 	Options Options        `json:"options"`
 	Configs []ConfigResult `json:"configs"`
+	// QueryEmbedP50/P95 are the cost of embedding one query, measured once
+	// per query before any config runs (see app eval). Per-config latency
+	// excludes it, because the embedding cache is warm for every config.
+	QueryEmbedP50 time.Duration `json:"query_embed_p50_ns,omitempty"`
+	QueryEmbedP95 time.Duration `json:"query_embed_p95_ns,omitempty"`
+	// Notes are caveats printed under the results table.
+	Notes []string `json:"notes,omitempty"`
 }
 
 // Run evaluates each pipeline on every judged query in ds.
@@ -168,6 +183,7 @@ func Run(ctx context.Context, ds *Dataset, pipes []*retrieve.Pipeline, opt Optio
 						docs = docs[:maxK]
 					}
 					metrics := Score(docs, ds.Qrels[qid], opt.Ks)
+					maps.Copy(metrics, Served(ids, ds.Qrels[qid], opt.ServeK))
 					if ev := ds.Evidence[qid]; len(ev) > 0 {
 						texts := make([]string, len(res.Hits))
 						for j, h := range res.Hits {

@@ -133,3 +133,34 @@ func EvidenceRecall(chunkTexts, evidence []string, ks []int) map[string]float64 
 }
 
 func normalizeSpace(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+// Served scores the first k chunk doc IDs exactly as an answer endpoint
+// would send them (duplicates included). served_recall@k is the share of
+// relevant documents with at least one chunk in those k; served_docs@k is
+// how many distinct documents the k chunks come from.
+func Served(chunkDocs []string, rel Qrels, k int) map[string]float64 {
+	if len(chunkDocs) > k {
+		chunkDocs = chunkDocs[:k]
+	}
+	seen := map[string]bool{}
+	nrel, found := 0, 0
+	for _, d := range chunkDocs {
+		if seen[d] {
+			continue
+		}
+		seen[d] = true
+		if rel[d] > 0 {
+			found++
+		}
+	}
+	for _, g := range rel {
+		if g > 0 {
+			nrel++
+		}
+	}
+	out := map[string]float64{fmt.Sprintf("served_docs@%d", k): float64(len(seen))}
+	if nrel > 0 {
+		out[fmt.Sprintf("served_recall@%d", k)] = float64(found) / float64(nrel)
+	}
+	return out
+}

@@ -398,10 +398,33 @@ func cmdEval(ctx context.Context, cfg Config, args []string, env Env) error {
 	if err != nil {
 		return err
 	}
+	// Embed every query once before any config runs. Otherwise the first
+	// config that embeds pays for it and later ones hit the cache, which
+	// made dense look ~10x slower than hybrid in earlier reports.
+	var embedP50, embedP95 time.Duration
+	if usesDense(specs) {
+		texts := make([]string, len(ds.QueryIDs))
+		for i, q := range ds.QueryIDs {
+			texts[i] = ds.Queries[q]
+		}
+		d, err := emb.Warm(ctx, texts)
+		if err != nil {
+			return err
+		}
+		f := make([]float64, len(d))
+		for i, x := range d {
+			f[i] = float64(x)
+		}
+		embedP50, embedP95 = time.Duration(eval.Percentile(f, 0.50)), time.Duration(eval.Percentile(f, 0.95))
+	}
 	fmt.Fprintf(env.Stderr, "evaluating %d configs on %d queries\n", len(pipes), len(ds.QueryIDs))
 	rep, err := eval.Run(ctx, ds, pipes, eval.Options{Baseline: *baseline, Workers: *workers, Depth: *depth, Contexts: ctxs})
 	if err != nil {
 		return err
+	}
+	rep.QueryEmbedP50, rep.QueryEmbedP95 = embedP50, embedP95
+	if h := rs.cacheHits(); h > 0 {
+		rep.Notes = append(rep.Notes, fmt.Sprintf("%d rerank scores came from the cache, so latency for reranked configs is understated. Delete the cache (or omit --rerank-cache) to time reranking.", h))
 	}
 	if st := rs.stats(); st != "" {
 		fmt.Fprintf(env.Stderr, "rerank cache: %s\n", st)
@@ -446,6 +469,16 @@ func writeReports(dir string, rep *eval.Report, ds *eval.Dataset, failures int) 
 		return err
 	}
 	return rep.WriteTREC(dir+"/runs", ds)
+}
+
+// usesDense reports whether any spec embeds queries.
+func usesDense(specs []Spec) bool {
+	for _, s := range specs {
+		if s.Mode != "lexical" {
+			return true
+		}
+	}
+	return false
 }
 
 // simpleSpecs turns "dense,hybrid+rerank" into specs using the default reranker.

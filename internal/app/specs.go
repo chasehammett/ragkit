@@ -214,6 +214,15 @@ func (rs *rerankerSet) stats() string {
 	return strings.Join(parts, "; ")
 }
 
+// cacheHits is the number of rerank scores served from the persistent cache.
+func (rs *rerankerSet) cacheHits() int {
+	n := 0
+	for _, c := range rs.caches {
+		n += c.Hits
+	}
+	return n
+}
+
 // pipelines builds one pipeline per spec over a shared embedder and store,
 // plus the context builders of specs that define one.
 func pipelines(specs []Spec, emb embed.Embedder, st store.Store, rs *rerankerSet, lm llm.Completer) ([]*retrieve.Pipeline, map[string]*assemble.Builder, error) {

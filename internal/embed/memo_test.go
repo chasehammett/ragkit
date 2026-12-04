@@ -47,3 +47,21 @@ func TestMemo(t *testing.T) {
 		t.Fatal("short")
 	}
 }
+
+func TestMemoWarm(t *testing.T) {
+	inner := &countEmbed{}
+	m := &Memo{Inner: inner}
+	ctx := context.Background()
+	d, err := m.Warm(ctx, []string{"a", "bb"})
+	if err != nil || len(d) != 2 || inner.n != 2 {
+		t.Fatalf("d=%v err=%v n=%d", d, err, inner.n)
+	}
+	// After warming, a pipeline's query embedding is a cache hit.
+	m.Embed(ctx, []string{"bb", "a"}, Query)
+	if inner.n != 2 {
+		t.Fatalf("warmed queries were embedded again: n=%d", inner.n)
+	}
+	if _, err := (&Memo{Inner: &countEmbed{err: errors.New("down")}}).Warm(ctx, []string{"q"}); err == nil {
+		t.Fatal("Warm must return the embedder's error")
+	}
+}

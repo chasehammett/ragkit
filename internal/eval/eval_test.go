@@ -4,15 +4,18 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/chasehammett/ragkit/internal/core"
 	"github.com/chasehammett/ragkit/internal/embed"
+	"github.com/chasehammett/ragkit/internal/lexical"
 	"github.com/chasehammett/ragkit/internal/retrieve"
 	"github.com/chasehammett/ragkit/internal/store"
 )
@@ -224,12 +227,14 @@ func TestRunAndReport(t *testing.T) {
 		t.Fatalf("reversed reranker should lose: %+v %+v", bad.Mean, bad.VsBaseline)
 	}
 
+	rep.QueryEmbedP50, rep.QueryEmbedP95 = 90*time.Millisecond, 120*time.Millisecond
+	rep.Notes = []string{"5 rerank scores came from the cache"}
 	var buf bytes.Buffer
 	if err := rep.Markdown(&buf, ds, 1); err != nil {
 		t.Fatal(err)
 	}
 	md := buf.String()
-	for _, want := range []string{"| lexical |", "baseline", "| dense+bad |", "ndcg@10", "recall@20", "## Misses for best config `lexical` (0 queries"} {
+	for _, want := range []string{"| lexical |", "baseline", "| dense+bad |", "ndcg@10", "recall@20", "served_recall@6", "served_docs@6", "Embedding a query costs p50 90ms, p95 120ms", "> 5 rerank scores came from the cache", "## Misses for best config `lexical` (0 queries"} {
 		if !strings.Contains(md, want) {
 			t.Errorf("report missing %q:\n%s", want, md)
 		}
@@ -323,5 +328,53 @@ func TestRunErrors(t *testing.T) {
 	aggregate(&cr, Options{}.withDefaults())
 	if len(cr.Mean) != 0 {
 		t.Fatal("empty aggregate")
+	}
+}
+
+// Documents split into several chunks must be counted once. Without the
+// dedupe step in Run, three chunks of one relevant document would fill the
+// top 3 and push recall and nDCG above what they really are.
+func TestRunDedupesChunksToDocuments(t *testing.T) {
+	ctx := context.Background()
+	m := store.NewMemory(lexical.Params{})
+	var cs []core.Chunk
+	for _, d := range []struct{ id, text string }{
+		{"apple", "apple orchard harvest"},
+		{"apple", "apple cider pressing"},
+		{"apple", "apple pie baking"},
+		{"pear", "pear orchard"},
+	} {
+		c := core.Chunk{ID: fmt.Sprintf("%s#%d", d.id, len(cs)), DocID: d.id, Text: d.text}
+		v, _ := embed.Hashing{Dim: 16}.Embed(ctx, []string{c.EmbedText()}, embed.Document)
+		c.Embedding = v[0]
+		cs = append(cs, c)
+	}
+	if err := m.Upsert(ctx, cs); err != nil {
+		t.Fatal(err)
+	}
+	ds, err := NewDataset("multi", []core.Document{{ID: "apple"}, {ID: "pear"}},
+		map[string]string{"q": "apple orchard"}, map[string]Qrels{"q": {"apple": 1, "pear": 1}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rep, err := Run(ctx, ds, []*retrieve.Pipeline{{Name: "lex", Store: m, Mode: retrieve.Lexical}}, Options{Permutations: 10, Resamples: 10})
+	if err != nil {
+		t.Fatal(err)
+	}
+	q := rep.Configs[0].Queries[0]
+	if len(q.Ranked) != 2 || q.Ranked[0] != "apple" || q.Ranked[1] != "pear" {
+		t.Fatalf("ranked %v, want [apple pear] with each document once", q.Ranked)
+	}
+	for name, v := range q.Metrics {
+		if v > 1+1e-9 && !strings.HasPrefix(name, "served_docs") {
+			t.Errorf("%s = %v > 1: a document was counted more than once", name, v)
+		}
+	}
+	if q.Metrics["recall@1"] != 0.5 || q.Metrics["recall@3"] != 1 {
+		t.Errorf("recall@1 %v recall@3 %v, want 0.5 and 1", q.Metrics["recall@1"], q.Metrics["recall@3"])
+	}
+	// served_recall@2 looks at the first 2 chunks as sent: both are apple.
+	if got := Served([]string{"apple", "apple", "pear"}, Qrels{"apple": 1, "pear": 1}, 2); got["served_recall@2"] != 0.5 || got["served_docs@2"] != 1 {
+		t.Errorf("Served = %v", got)
 	}
 }

@@ -35,6 +35,13 @@ func (r *Report) Markdown(w io.Writer, ds *Dataset, failures int) error {
 		}
 	}
 
+	for _, name := range []string{fmt.Sprintf("served_recall@%d", o.ServeK), fmt.Sprintf("served_docs@%d", o.ServeK)} {
+		if len(r.Configs) > 0 {
+			if _, ok := r.Configs[0].Mean[name]; ok {
+				metrics = append(metrics, name)
+			}
+		}
+	}
 	b.WriteString("| config | " + strings.Join(metrics, " | ") + " | 95% CI | Δ vs base | p | p (Holm) | W/L/T | p50 | p95 |\n")
 	b.WriteString("|---" + strings.Repeat("|---:", len(metrics)+7) + "|\n")
 	for _, c := range r.Configs {
@@ -50,6 +57,12 @@ func (r *Report) Markdown(w io.Writer, ds *Dataset, failures int) error {
 			b.WriteString(" baseline | | | |")
 		}
 		fmt.Fprintf(&b, " %s | %s |\n", ms(c.P50), ms(c.P95))
+	}
+	if r.QueryEmbedP50 > 0 {
+		fmt.Fprintf(&b, "\nLatency is per query with the query embedding already cached, so configs are timed alike. Embedding a query costs p50 %s, p95 %s on top, for every config that uses dense retrieval.\n", ms(r.QueryEmbedP50), ms(r.QueryEmbedP95))
+	}
+	for _, n := range r.Notes {
+		fmt.Fprintf(&b, "\n> %s\n", n)
 	}
 	b.WriteString("\nConfigs:\n\n")
 	for _, c := range r.Configs {
