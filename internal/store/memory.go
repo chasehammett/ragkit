@@ -45,17 +45,34 @@ func NewMemory(p lexical.Params) *Memory {
 func (m *Memory) Upsert(_ context.Context, chunks []core.Chunk) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	if err := m.check(chunks); err != nil {
+		return err
+	}
+	m.insert(chunks)
+	m.maybeCompact()
+	return nil
+}
+
+// check validates chunks without changing the store (except fixing the
+// dimension on first use).
+func (m *Memory) check(chunks []core.Chunk) error {
+	dim := m.dim
 	for _, c := range chunks {
 		if c.ID == "" {
 			return fmt.Errorf("store: chunk has empty ID")
 		}
-		if m.dim == 0 {
-			m.dim = len(c.Embedding)
+		if dim == 0 {
+			dim = len(c.Embedding)
 		}
-		if len(c.Embedding) != m.dim || m.dim == 0 {
-			return fmt.Errorf("%w: chunk %s has %d, store has %d", ErrDimension, c.ID, len(c.Embedding), m.dim)
+		if len(c.Embedding) != dim || dim == 0 {
+			return fmt.Errorf("%w: chunk %s has %d, store has %d", ErrDimension, c.ID, len(c.Embedding), dim)
 		}
 	}
+	m.dim = dim
+	return nil
+}
+
+func (m *Memory) insert(chunks []core.Chunk) {
 	for _, c := range chunks {
 		if old, ok := m.byID[c.ID]; ok {
 			m.tombstone(old)
@@ -65,6 +82,21 @@ func (m *Memory) Upsert(_ context.Context, chunks []core.Chunk) error {
 		m.byID[c.ID] = slot
 		m.byDoc[c.DocID] = append(m.byDoc[c.DocID], slot)
 	}
+}
+
+// ReplaceDocuments implements Store: validation happens before any change,
+// and the swap happens under one lock, so readers never see a document
+// missing and a failure changes nothing.
+func (m *Memory) ReplaceDocuments(_ context.Context, docIDs []string, chunks []core.Chunk) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if err := m.check(chunks); err != nil {
+		return err
+	}
+	for _, id := range docIDs {
+		m.deleteDoc(id)
+	}
+	m.insert(chunks)
 	m.maybeCompact()
 	return nil
 }
@@ -80,14 +112,18 @@ func (m *Memory) tombstone(slot int) {
 func (m *Memory) DeleteDocument(_ context.Context, docID string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	m.deleteDoc(docID)
+	m.maybeCompact()
+	return nil
+}
+
+func (m *Memory) deleteDoc(docID string) {
 	for _, slot := range m.byDoc[docID] {
 		if m.slots[slot].ID != "" && m.slots[slot].DocID == docID {
 			m.tombstone(slot)
 		}
 	}
 	delete(m.byDoc, docID)
-	m.maybeCompact()
-	return nil
 }
 
 func (m *Memory) maybeCompact() {

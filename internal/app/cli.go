@@ -108,7 +108,11 @@ func cmdIngest(ctx context.Context, cfg Config, args []string, env Env) error {
 	var err error
 	switch {
 	case *dir != "" && *jsonl == "":
-		docs, err = ingest.LoadDir(*dir)
+		var skipped []string
+		docs, skipped, err = ingest.LoadDirSkipped(*dir)
+		for _, s := range skipped {
+			fmt.Fprintf(env.Stderr, "skipped %s\n", s)
+		}
 	case *jsonl != "" && *dir == "":
 		docs, err = ingest.LoadJSONL(*jsonl)
 	default:
@@ -233,6 +237,12 @@ func cmdAsk(ctx context.Context, cfg Config, args []string, env Env) error {
 		return err
 	}
 	fmt.Fprintln(env.Stdout, ans.Answer)
+	if len(ans.InvalidCitations) > 0 {
+		fmt.Fprintf(env.Stderr, "warning: answer cites sources that do not exist: %v\n", ans.InvalidCitations)
+	}
+	if ans.Uncited {
+		fmt.Fprintln(env.Stderr, "warning: answer cites no sources")
+	}
 	fmt.Fprintln(env.Stdout, "\nSources:")
 	for _, s := range ans.Sources {
 		fmt.Fprintf(env.Stdout, "  [%d] %s %s\n", s.N, s.ChunkID, s.Title)

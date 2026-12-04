@@ -329,6 +329,16 @@ func RerankHead(ctx context.Context, r rerank.Reranker, query string, cands []co
 		out[i].Score = scores[i]
 	}
 	sort.SliceStable(out[:len(head)], func(i, j int) bool { return out[i].Score > out[j].Score })
+	// Candidates below depth were never reranked. Their first-stage scores
+	// are on another scale (RRF ~0.03, convex 0..1, reranker logits), so a
+	// post-rerank MinScore would compare apples to oranges. Put them just
+	// below the lowest reranked score, keeping their order.
+	if len(head) > 0 && len(out) > len(head) {
+		low := out[len(head)-1].Score
+		for j := len(head); j < len(out); j++ {
+			out[j].Score = low - 1e-6*float64(j-len(head)+1)
+		}
+	}
 	return out, nil
 }
 

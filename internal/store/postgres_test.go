@@ -102,4 +102,12 @@ func TestPostgresIntegration(t *testing.T) {
 	if n, err := p.Count(ctx); err != nil || n != 1 {
 		t.Fatal(n, err)
 	}
+	// Hits carry their embeddings so MMR works on Postgres.
+	if h, err := p.VectorSearch(ctx, []float32{1, 0}, 5, nil); err != nil || len(h) == 0 || len(h[0].Chunk.Embedding) != 2 {
+		t.Fatalf("vector hits without embeddings: %v", err)
+	}
+	if h, err := p.LexicalSearch(ctx, "zucchini cherry apple", 5, nil); err != nil || (len(h) > 0 && len(h[0].Chunk.Embedding) != 2) {
+		t.Fatalf("lexical hits without embeddings: %v", err)
+	}
+	testReplaceDocuments(t, p)
 }

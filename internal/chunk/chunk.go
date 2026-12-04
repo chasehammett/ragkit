@@ -1,4 +1,6 @@
-// Package chunk splits documents into overlapping, structure-aware chunks.
+// Package chunk splits documents into overlapping chunks at natural breaks.
+// It is separator-based, not structure-aware: it does not parse Markdown
+// headings, HTML or tables.
 //
 // Splitting is recursive: paragraphs first, then lines, then sentences, then
 // words, so a chunk boundary lands on the most natural break that keeps the
@@ -13,11 +15,15 @@ import (
 	"github.com/chasehammett/ragkit/internal/core"
 )
 
-// Splitter configures chunking. Sizes are in whitespace-delimited words
-// (roughly 0.75 tokens per word for English with BPE tokenizers).
+// Splitter configures chunking. Sizes are in whitespace-delimited words.
+// Measured on WixQA with the bge-small tokenizer, 200-word chunks (title
+// included) are median 212 tokens, p99 313, max 1,303: 10 of 17,279 exceed
+// the model's 512-token limit and are truncated by the embedding server.
 type Splitter struct {
 	MaxWords int // hard cap per chunk; default 200
-	Overlap  int // words of trailing context repeated in the next chunk; 0 = none
+	// Overlap is words of trailing context repeated in the next chunk. The
+	// package default is 0 (none); the app config (RAG_CHUNK_OVERLAP) sets 30.
+	Overlap int
 }
 
 var separators = []string{"\n\n", "\n", ". ", "? ", "! ", "; "}

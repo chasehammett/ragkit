@@ -13,6 +13,7 @@ import (
 	"testing"
 
 	"github.com/chasehammett/ragkit/internal/embed"
+	"github.com/chasehammett/ragkit/internal/retrieve"
 )
 
 func envFrom(m map[string]string) func(string) string {
@@ -51,11 +52,12 @@ func TestLoadConfigDefaultsAndOverrides(t *testing.T) {
 func TestLoadConfigErrors(t *testing.T) {
 	_, err := LoadConfig(envFrom(map[string]string{
 		"RAG_EMBED_PREFIX": "x", "RAG_MODE": "fast", "RAG_RERANK_FORMAT": "y", "RAG_CANDIDATES": "lots", "RAG_CHUNK_OVERLAP": "500",
+		"RAG_FUSION": "sum", "RAG_ALPHA": "1.5",
 	}))
 	if err == nil {
 		t.Fatal("expected errors")
 	}
-	for _, want := range []string{"RAG_EMBED_PREFIX", "unknown mode", "RAG_RERANK_FORMAT", "RAG_CANDIDATES", "Overlap"} {
+	for _, want := range []string{"RAG_EMBED_PREFIX", "unknown mode", "RAG_RERANK_FORMAT", "RAG_CANDIDATES", "Overlap", "RAG_FUSION", "RAG_ALPHA"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("missing %q in %v", want, err)
 		}
@@ -377,5 +379,23 @@ func TestSnippet(t *testing.T) {
 	}
 	if s := snippet("a\n b", 5); s != "a b" {
 		t.Fatalf("%q", s)
+	}
+}
+
+func TestServingDefaultsToMeasuredBestFusion(t *testing.T) {
+	c, err := LoadConfig(envFrom(map[string]string{}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	p, _, err := c.Serving("s", nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if p.Mode != retrieve.Hybrid || p.Fusion != retrieve.FusionConvex || p.Alpha != 0.6 {
+		t.Fatalf("default serving pipeline %s/%s/%v, want hybrid/convex/0.6", p.Mode, p.Fusion, p.Alpha)
+	}
+	c, _ = LoadConfig(envFrom(map[string]string{"RAG_FUSION": "rrf", "RAG_ALPHA": "0.3"}))
+	if p, _, _ = c.Serving("s", nil, nil); p.Fusion != retrieve.FusionRRF || p.Alpha != 0.3 {
+		t.Fatalf("override ignored: %s %v", p.Fusion, p.Alpha)
 	}
 }

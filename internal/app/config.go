@@ -34,8 +34,18 @@ type Config struct {
 
 	ChunkWords, ChunkOverlap int
 	Mode                     string
-	Candidates               int
-	APIKey                   string
+	// Fusion and Alpha set how hybrid mode combines dense and lexical for
+	// search, ask and serve. Default convex with alpha 0.6, the best
+	// measured config: WixQA dev nDCG@10 0.552 vs 0.527 dense and 0.510 RRF;
+	// SciFact dev 0.885 vs 0.871 dense (RRF not run there). Neither gain is
+	// significant after Holm correction; RRF is never ahead of dense.
+	Fusion string
+	Alpha  float64
+	// ContextTokens is the answer context budget (RAG_CONTEXT_TOKENS,
+	// default 4000; 0 = no cap).
+	ContextTokens int
+	Candidates    int
+	APIKey        string
 
 	// PipelineFile is a JSON config file (the same schema as `rag eval
 	// --config-file`); its first entry configures search, ask, and serve.
@@ -66,36 +76,52 @@ func LoadConfig(getenv func(string) string) (Config, error) {
 		return n
 	}
 	c := Config{
-		EmbedURL:     get("RAG_EMBED_URL", "http://localhost:8089/v1"),
-		EmbedModel:   get("RAG_EMBED_MODEL", "BAAI/bge-small-en-v1.5"),
-		EmbedKey:     getenv("RAG_EMBED_API_KEY"),
-		EmbedPrefix:  get("RAG_EMBED_PREFIX", "bge"),
-		QueryPrefix:  getenv("RAG_EMBED_QUERY_PREFIX"),
-		DocPrefix:    getenv("RAG_EMBED_DOC_PREFIX"),
-		EmbedBatch:   num("RAG_EMBED_BATCH", 64),
-		RerankURL:    getenv("RAG_RERANK_URL"),
-		RerankFormat: get("RAG_RERANK_FORMAT", "tei"),
-		RerankModel:  getenv("RAG_RERANK_MODEL"),
-		RerankKey:    getenv("RAG_RERANK_API_KEY"),
-		LLMURL:       getenv("RAG_LLM_URL"),
-		LLMModel:     getenv("RAG_LLM_MODEL"),
-		LLMKey:       getenv("RAG_LLM_API_KEY"),
-		DatabaseURL:  getenv("RAG_DATABASE_URL"),
-		Table:        get("RAG_TABLE", "rag_chunks"),
-		IndexPath:    get("RAG_INDEX", "ragkit.idx"),
-		ChunkWords:   num("RAG_CHUNK_WORDS", 200),
-		ChunkOverlap: num("RAG_CHUNK_OVERLAP", 30),
-		Mode:         get("RAG_MODE", "hybrid"),
-		Candidates:   num("RAG_CANDIDATES", 50),
-		APIKey:       getenv("RAG_API_KEY"),
-		PipelineFile: getenv("RAG_PIPELINE"),
-		Rerankers:    getenv("RAG_RERANKERS"),
+		EmbedURL:      get("RAG_EMBED_URL", "http://localhost:8089/v1"),
+		EmbedModel:    get("RAG_EMBED_MODEL", "BAAI/bge-small-en-v1.5"),
+		EmbedKey:      getenv("RAG_EMBED_API_KEY"),
+		EmbedPrefix:   get("RAG_EMBED_PREFIX", "bge"),
+		QueryPrefix:   getenv("RAG_EMBED_QUERY_PREFIX"),
+		DocPrefix:     getenv("RAG_EMBED_DOC_PREFIX"),
+		EmbedBatch:    num("RAG_EMBED_BATCH", 64),
+		RerankURL:     getenv("RAG_RERANK_URL"),
+		RerankFormat:  get("RAG_RERANK_FORMAT", "tei"),
+		RerankModel:   getenv("RAG_RERANK_MODEL"),
+		RerankKey:     getenv("RAG_RERANK_API_KEY"),
+		LLMURL:        getenv("RAG_LLM_URL"),
+		LLMModel:      getenv("RAG_LLM_MODEL"),
+		LLMKey:        getenv("RAG_LLM_API_KEY"),
+		DatabaseURL:   getenv("RAG_DATABASE_URL"),
+		Table:         get("RAG_TABLE", "rag_chunks"),
+		IndexPath:     get("RAG_INDEX", "ragkit.idx"),
+		ChunkWords:    num("RAG_CHUNK_WORDS", 200),
+		ChunkOverlap:  num("RAG_CHUNK_OVERLAP", 30),
+		Mode:          get("RAG_MODE", "hybrid"),
+		Fusion:        get("RAG_FUSION", "convex"),
+		ContextTokens: num("RAG_CONTEXT_TOKENS", 4000),
+		Candidates:    num("RAG_CANDIDATES", 50),
+		APIKey:        getenv("RAG_API_KEY"),
+		PipelineFile:  getenv("RAG_PIPELINE"),
+		Rerankers:     getenv("RAG_RERANKERS"),
 	}
 	if _, ok := embed.Prefixes[c.EmbedPrefix]; !ok {
 		errs = append(errs, fmt.Sprintf("RAG_EMBED_PREFIX=%q must be one of bge, e5, nomic, none", c.EmbedPrefix))
 	}
 	if _, err := retrieve.ParseMode(c.Mode); err != nil {
 		errs = append(errs, err.Error())
+	}
+	switch retrieve.Fusion(c.Fusion) {
+	case retrieve.FusionRRF, retrieve.FusionConvex:
+	default:
+		errs = append(errs, fmt.Sprintf("RAG_FUSION=%q must be rrf or convex", c.Fusion))
+	}
+	c.Alpha = 0.6
+	if v := getenv("RAG_ALPHA"); v != "" {
+		a, err := strconv.ParseFloat(v, 64)
+		if err != nil || a <= 0 || a >= 1 {
+			errs = append(errs, fmt.Sprintf("RAG_ALPHA=%q must be a number between 0 and 1", v))
+		} else {
+			c.Alpha = a
+		}
 	}
 	switch rerank.Format(c.RerankFormat) {
 	case rerank.FormatTEI, rerank.FormatCohere:
@@ -202,8 +228,9 @@ func (c Config) Serving(name string, emb embed.Embedder, st store.Store) (*retri
 	if c.PipelineFile == "" {
 		m, _ := retrieve.ParseMode(c.Mode)
 		p, _ := c.Pipeline(name, m, emb, st, false)
+		p.Fusion, p.Alpha = retrieve.Fusion(c.Fusion), c.Alpha
 		p.Reranker = c.Reranker()
-		return p, nil, nil
+		return p, &assemble.Builder{MaxTokens: c.ContextTokens}, nil
 	}
 	specs, err := LoadSpecs(c.PipelineFile)
 	if err != nil {
@@ -227,5 +254,11 @@ func (c Config) Serving(name string, emb embed.Embedder, st store.Store) (*retri
 	if pipes[0].Candidates == 0 {
 		pipes[0].Candidates = c.Candidates
 	}
-	return pipes[0], ctxs[specs[0].Name], nil
+	b := ctxs[specs[0].Name]
+	if b == nil {
+		b = &assemble.Builder{MaxTokens: c.ContextTokens}
+	} else if b.MaxTokens == 0 {
+		b.MaxTokens = c.ContextTokens
+	}
+	return pipes[0], b, nil
 }

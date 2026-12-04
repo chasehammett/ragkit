@@ -116,6 +116,7 @@ func TestBadRequests(t *testing.T) {
 		{"POST", "/v1/ask", `{`},
 		{"POST", "/v1/documents", `{`},
 		{"POST", "/v1/documents", `{"documents":[{"text":"no id"}]}`},
+		{"POST", "/v1/documents", `{"documents":[{"id":"bin","text":"a\u0000\u0001b"}]}`},
 		{"POST", "/v1/documents", `{"documents":[{"id":"x","text":"` + strings.Repeat("a", 300) + `"}]}`},
 	}
 	for _, c := range cases {

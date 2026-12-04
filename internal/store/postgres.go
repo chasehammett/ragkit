@@ -90,6 +90,39 @@ func (p *Postgres) Upsert(ctx context.Context, chunks []core.Chunk) error {
 	if len(chunks) == 0 {
 		return nil
 	}
+	batch, err := p.upsertBatch(chunks)
+	if err != nil {
+		return err
+	}
+	return p.pool.SendBatch(ctx, batch).Close()
+}
+
+// ReplaceDocuments implements Store in one transaction: the old chunks are
+// deleted and the new ones inserted, or (on any error) nothing changes.
+func (p *Postgres) ReplaceDocuments(ctx context.Context, docIDs []string, chunks []core.Chunk) error {
+	batch, err := p.upsertBatch(chunks)
+	if err != nil {
+		return err
+	}
+	tx, err := p.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(ctx) //nolint:errcheck // no-op after commit
+	if len(docIDs) > 0 {
+		if _, err := tx.Exec(ctx, fmt.Sprintf(`DELETE FROM %s WHERE doc_id = ANY($1)`, p.table), docIDs); err != nil {
+			return err
+		}
+	}
+	if batch.Len() > 0 {
+		if err := tx.SendBatch(ctx, batch).Close(); err != nil {
+			return err
+		}
+	}
+	return tx.Commit(ctx)
+}
+
+func (p *Postgres) upsertBatch(chunks []core.Chunk) (*pgx.Batch, error) {
 	q := fmt.Sprintf(`INSERT INTO %s (id, doc_id, idx, title, body, meta, embedding)
 		VALUES ($1, $2, $3, $4, $5, $6, $7::vector)
 		ON CONFLICT (id) DO UPDATE SET doc_id = EXCLUDED.doc_id, idx = EXCLUDED.idx, title = EXCLUDED.title,
@@ -97,15 +130,15 @@ func (p *Postgres) Upsert(ctx context.Context, chunks []core.Chunk) error {
 	batch := &pgx.Batch{}
 	for _, c := range chunks {
 		if c.ID == "" {
-			return fmt.Errorf("store: chunk has empty ID")
+			return nil, fmt.Errorf("store: chunk has empty ID")
 		}
 		if len(c.Embedding) != p.dim {
-			return fmt.Errorf("%w: chunk %s has %d, store has %d", ErrDimension, c.ID, len(c.Embedding), p.dim)
+			return nil, fmt.Errorf("%w: chunk %s has %d, store has %d", ErrDimension, c.ID, len(c.Embedding), p.dim)
 		}
 		meta, _ := json.Marshal(nonNil(c.Meta))
 		batch.Queue(q, c.ID, c.DocID, c.Index, c.Title, c.Text, meta, pgvector.NewVector(c.Embedding))
 	}
-	return p.pool.SendBatch(ctx, batch).Close()
+	return batch, nil
 }
 
 func nonNil(m map[string]string) map[string]string {
@@ -140,7 +173,7 @@ func (p *Postgres) VectorSearch(ctx context.Context, vec []float32, k int, f cor
 		return nil, err
 	}
 	rows, err := tx.Query(ctx, fmt.Sprintf(`
-		SELECT id, doc_id, idx, title, body, meta, 1 - (embedding <=> $1::vector) AS score
+		SELECT id, doc_id, idx, title, body, meta, embedding::text, 1 - (embedding <=> $1::vector) AS score
 		FROM %s WHERE meta @> $2 ORDER BY embedding <=> $1::vector LIMIT $3`, p.table),
 		pgvector.NewVector(vec), meta, k)
 	if err != nil {
@@ -175,7 +208,7 @@ func (p *Postgres) LexicalSearch(ctx context.Context, query string, k int, f cor
 	}
 	meta, _ := json.Marshal(nonNil(f))
 	rows, err := p.pool.Query(ctx, fmt.Sprintf(`
-		SELECT id, doc_id, idx, title, body, meta, ts_rank_cd(tsv, q, 32) AS score
+		SELECT id, doc_id, idx, title, body, meta, embedding::text, ts_rank_cd(tsv, q, 32) AS score
 		FROM %s, to_tsquery('english', $1) q
 		WHERE tsv @@ q AND meta @> $2 ORDER BY score DESC LIMIT $3`, p.table), tsq, meta, k)
 	if err != nil {
@@ -184,15 +217,25 @@ func (p *Postgres) LexicalSearch(ctx context.Context, query string, k int, f cor
 	return scanHits(rows)
 }
 
+// scanHits reads search rows. Embeddings are returned (as pgvector text)
+// so post-retrieval stages that need them, such as MMR, work on Postgres
+// as they do on the memory store; before, MMR failed here with "chunk has
+// no embedding".
 func scanHits(rows pgx.Rows) ([]core.Hit, error) {
 	defer rows.Close()
 	var out []core.Hit
 	for rows.Next() {
 		var h core.Hit
 		var meta []byte
-		if err := rows.Scan(&h.Chunk.ID, &h.Chunk.DocID, &h.Chunk.Index, &h.Chunk.Title, &h.Chunk.Text, &meta, &h.Score); err != nil {
+		var emb string
+		if err := rows.Scan(&h.Chunk.ID, &h.Chunk.DocID, &h.Chunk.Index, &h.Chunk.Title, &h.Chunk.Text, &meta, &emb, &h.Score); err != nil {
 			return nil, err
 		}
+		var v pgvector.Vector
+		if err := v.Parse(emb); err != nil {
+			return nil, fmt.Errorf("store: chunk %s embedding: %w", h.Chunk.ID, err)
+		}
+		h.Chunk.Embedding = v.Slice()
 		if len(meta) > 2 {
 			if err := json.Unmarshal(meta, &h.Chunk.Meta); err != nil {
 				return nil, err

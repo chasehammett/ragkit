@@ -10,6 +10,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
@@ -134,6 +135,10 @@ func (s *Server) upsert(w http.ResponseWriter, r *http.Request) {
 	for _, d := range req.Documents {
 		if d.ID == "" {
 			writeErr(w, http.StatusBadRequest, errors.New("every document needs an id"))
+			return
+		}
+		if err := core.CheckText(d.Title + "\n" + d.Text); err != nil {
+			writeErr(w, http.StatusBadRequest, fmt.Errorf("document %s: %w", d.ID, err))
 			return
 		}
 	}

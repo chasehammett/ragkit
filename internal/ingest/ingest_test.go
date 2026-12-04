@@ -55,6 +55,12 @@ type badStore struct {
 
 func (b badStore) DeleteDocument(context.Context, string) error { return b.delErr }
 func (b badStore) Upsert(context.Context, []core.Chunk) error   { return b.upErr }
+func (b badStore) ReplaceDocuments(context.Context, []string, []core.Chunk) error {
+	if b.delErr != nil {
+		return b.delErr
+	}
+	return b.upErr
+}
 
 func TestIndexErrors(t *testing.T) {
 	ctx := context.Background()
@@ -62,7 +68,8 @@ func TestIndexErrors(t *testing.T) {
 	boom := errors.New("boom")
 	cases := map[string]*Indexer{
 		"split":  {Splitter: chunk.Splitter{MaxWords: 1, Overlap: 1}, Store: badStore{}},
-		"delete": {Store: badStore{delErr: boom}},
+		"delete": {Embedder: embed.Hashing{}, Store: badStore{delErr: boom}},
+		"nil":    {Store: badStore{}},
 		"embed":  {Embedder: badEmbedder{n: -1}, Store: badStore{}},
 		"count":  {Embedder: badEmbedder{n: 5}, Store: badStore{}},
 		"upsert": {Embedder: embed.Hashing{}, Store: badStore{upErr: boom}},
@@ -85,9 +92,13 @@ func TestLoadDir(t *testing.T) {
 	write("sub/b.txt", "plain text")
 	write("c.go", "package c")
 	write(".git/d.md", "# hidden")
-	docs, err := LoadDir(root)
+	write("binary.md", "\x00\x01\xff\xfe garbage")
+	docs, skipped, err := LoadDirSkipped(root)
 	if err != nil {
 		t.Fatal(err)
+	}
+	if len(skipped) != 1 || !strings.HasPrefix(skipped[0], "binary.md: not text") {
+		t.Fatalf("skipped %v", skipped)
 	}
 	sort.Slice(docs, func(i, j int) bool { return docs[i].ID < docs[j].ID })
 	if len(docs) != 2 || docs[0].ID != "a.md" || docs[0].Title != "Real Title" || docs[1].ID != "sub/b.txt" || docs[1].Title != "b" || docs[1].Meta["source"] != "sub/b.txt" {
@@ -102,6 +113,13 @@ func TestLoadDir(t *testing.T) {
 		if _, err := LoadDir(root); err == nil {
 			t.Fatal("unreadable file")
 		}
+	}
+}
+
+func TestReadJSONLRejectsBinary(t *testing.T) {
+	_, err := ReadJSONL(strings.NewReader(`{"id":"a","text":"fine"}` + "\n" + `{"id":"b","text":"bad\u0000bytes"}` + "\n"))
+	if !errors.Is(err, core.ErrNotText) || !strings.Contains(err.Error(), "line 2 (b)") {
+		t.Fatalf("got %v", err)
 	}
 }
 
@@ -127,5 +145,47 @@ func TestReadJSONL(t *testing.T) {
 	}
 	if _, err := LoadJSONL(p + ".missing"); err == nil {
 		t.Fatal("missing file")
+	}
+}
+
+// A failed re-index must leave the old version searchable. Before the fix,
+// Index deleted the document first, so an embedder outage lost it.
+func TestFailedReindexKeepsOldVersion(t *testing.T) {
+	ctx := context.Background()
+	m := store.NewMemory(lexical.Params{})
+	good := &Indexer{Embedder: embed.Hashing{Dim: 16}, Store: m}
+	if _, err := good.Index(ctx, []core.Document{{ID: "keys.md", Text: "rotate signing keys every 90 days"}, {ID: "other.md", Text: "unrelated"}}); err != nil {
+		t.Fatal(err)
+	}
+	down := &Indexer{Embedder: badEmbedder{n: -1}, Store: m}
+	if _, err := down.Index(ctx, []core.Document{{ID: "keys.md", Text: "rotate signing keys every 60 days"}}); err == nil {
+		t.Fatal("expected embed error")
+	}
+	hits, err := m.LexicalSearch(ctx, "rotate signing keys", 5, nil)
+	if err != nil || len(hits) != 1 || hits[0].Chunk.DocID != "keys.md" || !strings.Contains(hits[0].Chunk.Text, "90 days") {
+		t.Fatalf("old version lost after failed re-index: %v %v", hits, err)
+	}
+	if c, _ := m.Count(ctx); c != 2 {
+		t.Fatalf("count %d, want 2", c)
+	}
+}
+
+// Documents larger than one batch are still replaced whole.
+func TestIndexBatchesWholeDocuments(t *testing.T) {
+	ctx := context.Background()
+	m := store.NewMemory(lexical.Params{})
+	long := core.Document{ID: "long", Text: strings.Repeat("word ", 50)}
+	ix := &Indexer{Splitter: chunk.Splitter{MaxWords: 5}, Embedder: embed.Hashing{Dim: 16}, Store: m, BatchSize: 3}
+	var calls [][2]int
+	ix.Progress = func(done, total int) { calls = append(calls, [2]int{done, total}) }
+	n, err := ix.Index(ctx, []core.Document{long, {ID: "short", Text: "tiny"}})
+	if err != nil || n != 11 {
+		t.Fatalf("n=%d err=%v", n, err)
+	}
+	if c, _ := m.Count(ctx); c != 11 {
+		t.Fatalf("count %d", c)
+	}
+	if last := calls[len(calls)-1]; last != [2]int{11, 11} {
+		t.Fatalf("progress %v", calls)
 	}
 }

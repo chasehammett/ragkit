@@ -202,3 +202,41 @@ func TestSaveLoad(t *testing.T) {
 		t.Fatal("missing dir")
 	}
 }
+
+// testReplaceDocuments runs against any Store: a valid replace swaps a
+// document's chunks; an invalid one (bad dimension) changes nothing.
+func testReplaceDocuments(t *testing.T, s Store) {
+	t.Helper()
+	ctx := context.Background()
+	if err := s.ReplaceDocuments(ctx, []string{"r"}, []core.Chunk{ch("r#0", "r", "rhubarb old", 0, 1), ch("r#1", "r", "rhubarb extra", 0, 1)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceDocuments(ctx, []string{"r"}, []core.Chunk{ch("r#0", "r", "rhubarb new", 1, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	h, _ := s.LexicalSearch(ctx, "rhubarb", 5, nil)
+	if !eq(ids(h), []string{"r#0"}) || h[0].Chunk.Text != "rhubarb new" {
+		t.Fatalf("replace left %v", ids(h))
+	}
+	if err := s.ReplaceDocuments(ctx, []string{"r"}, []core.Chunk{ch("r#0", "r", "rhubarb broken", 1)}); !errors.Is(err, ErrDimension) {
+		t.Fatalf("want dimension error, got %v", err)
+	}
+	h, _ = s.LexicalSearch(ctx, "rhubarb", 5, nil)
+	if !eq(ids(h), []string{"r#0"}) || h[0].Chunk.Text != "rhubarb new" {
+		t.Fatalf("failed replace changed the store: %v", ids(h))
+	}
+	if err := s.ReplaceDocuments(ctx, []string{"r"}, nil); err != nil {
+		t.Fatal(err)
+	}
+	if h, _ := s.LexicalSearch(ctx, "rhubarb", 5, nil); len(h) != 0 {
+		t.Fatalf("replace with no chunks should remove the document: %v", ids(h))
+	}
+}
+
+func TestMemoryReplaceDocuments(t *testing.T) {
+	m := NewMemory(lexical.Params{})
+	if err := m.Upsert(context.Background(), []core.Chunk{ch("x#0", "x", "unrelated", 1, 0)}); err != nil {
+		t.Fatal(err)
+	}
+	testReplaceDocuments(t, m)
+}

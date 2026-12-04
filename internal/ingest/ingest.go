@@ -32,56 +32,99 @@ type Indexer struct {
 
 // Index replaces each document's chunks in the store. Re-indexing a document
 // removes chunks that no longer exist (e.g. it got shorter).
+//
+// Documents are embedded first and then swapped in with one atomic
+// ReplaceDocuments call per batch of whole documents, so an embedder or
+// store failure leaves every document either fully old or fully new, never
+// missing. Chunks are produced batch by batch rather than all at once, so
+// memory grows with the batch, not the corpus. The returned count is the
+// number of chunks written, including on error.
 func (ix *Indexer) Index(ctx context.Context, docs []core.Document) (int, error) {
-	var chunks []core.Chunk
+	if ix.Embedder == nil || ix.Store == nil {
+		return 0, fmt.Errorf("ingest: indexer needs an embedder and a store")
+	}
+	total := 0
 	for _, d := range docs {
 		cs, err := ix.Splitter.Split(d)
 		if err != nil {
 			return 0, err
 		}
-		chunks = append(chunks, cs...)
-	}
-	for _, d := range docs {
-		if err := ix.Store.DeleteDocument(ctx, d.ID); err != nil {
-			return 0, err
-		}
+		total += len(cs)
 	}
 	bs := ix.BatchSize
 	if bs <= 0 {
 		bs = 128
 	}
-	for start := 0; start < len(chunks); start += bs {
-		end := min(start+bs, len(chunks))
-		batch := chunks[start:end]
-		texts := make([]string, len(batch))
-		for i, c := range batch {
-			texts[i] = c.EmbedText()
+	done := 0
+	var ids []string
+	var pending []core.Chunk
+	flush := func() error {
+		if len(ids) == 0 {
+			return nil
 		}
-		vecs, err := ix.Embedder.Embed(ctx, texts, embed.Document)
-		if err != nil {
-			return start, err
+		for start := 0; start < len(pending); start += bs {
+			batch := pending[start:min(start+bs, len(pending))]
+			texts := make([]string, len(batch))
+			for i, c := range batch {
+				texts[i] = c.EmbedText()
+			}
+			vecs, err := ix.Embedder.Embed(ctx, texts, embed.Document)
+			if err != nil {
+				return err
+			}
+			if len(vecs) != len(batch) {
+				return fmt.Errorf("ingest: embedder returned %d vectors for %d chunks", len(vecs), len(batch))
+			}
+			for i := range batch {
+				batch[i].Embedding = vecs[i]
+			}
+			if ix.Progress != nil && start+len(batch) < len(pending) {
+				ix.Progress(done+start+len(batch), total)
+			}
 		}
-		if len(vecs) != len(batch) {
-			return start, fmt.Errorf("ingest: embedder returned %d vectors for %d chunks", len(vecs), len(batch))
+		if err := ix.Store.ReplaceDocuments(ctx, ids, pending); err != nil {
+			return err
 		}
-		for i := range batch {
-			batch[i].Embedding = vecs[i]
-		}
-		if err := ix.Store.Upsert(ctx, batch); err != nil {
-			return start, err
-		}
+		done += len(pending)
 		if ix.Progress != nil {
-			ix.Progress(end, len(chunks))
+			ix.Progress(done, total)
+		}
+		ids, pending = nil, nil
+		return nil
+	}
+	for _, d := range docs {
+		cs, err := ix.Splitter.Split(d)
+		if err != nil {
+			return done, err
+		}
+		ids = append(ids, d.ID)
+		pending = append(pending, cs...)
+		if len(pending) >= bs {
+			if err := flush(); err != nil {
+				return done, err
+			}
 		}
 	}
-	return len(chunks), nil
+	if err := flush(); err != nil {
+		return done, err
+	}
+	return done, nil
 }
 
 // LoadDir reads every .md, .markdown, and .txt file under root. Document IDs
 // are slash-separated paths relative to root; the title is the first
-// Markdown heading, else the file name.
+// Markdown heading, else the file name. Files that are not text (see
+// core.CheckText) are skipped; use LoadDirSkipped to learn which.
 func LoadDir(root string) ([]core.Document, error) {
+	docs, _, err := LoadDirSkipped(root)
+	return docs, err
+}
+
+// LoadDirSkipped is LoadDir that also returns the files it skipped because
+// they are not text, with the reason.
+func LoadDirSkipped(root string) ([]core.Document, []string, error) {
 	var docs []core.Document
+	var skipped []string
 	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -104,6 +147,10 @@ func LoadDir(root string) ([]core.Document, error) {
 		rel, _ := filepath.Rel(root, path)
 		rel = filepath.ToSlash(rel)
 		text := string(b)
+		if err := core.CheckText(text); err != nil {
+			skipped = append(skipped, rel+": "+err.Error())
+			return nil
+		}
 		docs = append(docs, core.Document{
 			ID:    rel,
 			Title: titleOf(text, filepath.Base(path)),
@@ -112,7 +159,7 @@ func LoadDir(root string) ([]core.Document, error) {
 		})
 		return nil
 	})
-	return docs, err
+	return docs, skipped, err
 }
 
 func titleOf(text, fallback string) string {
@@ -155,6 +202,9 @@ func ReadJSONL(r io.Reader) ([]core.Document, error) {
 		}
 		if rec.ID == "" {
 			return nil, fmt.Errorf("ingest: line %d: missing id", line)
+		}
+		if err := core.CheckText(rec.Text); err != nil {
+			return nil, fmt.Errorf("ingest: line %d (%s): %w", line, rec.ID, err)
 		}
 		docs = append(docs, core.Document{ID: rec.ID, Title: rec.Title, Text: rec.Text, Meta: rec.Meta})
 	}

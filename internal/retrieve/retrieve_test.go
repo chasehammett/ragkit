@@ -219,8 +219,17 @@ func TestRerankHeadKeepsTail(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(names(r.Hits), []string{"b", "a", "c", "d"}) || len(rr.seen) != 2 {
 		t.Fatalf("%v %v seen=%d", names(r.Hits), err, len(rr.seen))
 	}
-	if r.Hits[2].Score != 8 { // tail keeps its first-stage score
-		t.Fatalf("tail score %v", r.Hits[2].Score)
+	// The tail keeps its order but moves onto the reranker's scale, just
+	// below the lowest reranked score (a = 0.1).
+	if r.Hits[2].Score >= 0.1 || r.Hits[3].Score >= r.Hits[2].Score || r.Hits[2].Score < 0.09 {
+		t.Fatalf("tail scores %v %v", r.Hits[2].Score, r.Hits[3].Score)
+	}
+	// A post-rerank floor on the reranker's scale must not let unreranked
+	// candidates through on their first-stage scores (8 and 7 here).
+	p.PostRerank = []Filter{MinScore{Min: 0.2}}
+	r, err = p.Search(context.Background(), "q", 4, nil)
+	if err != nil || !reflect.DeepEqual(names(r.Hits), []string{"b"}) {
+		t.Fatalf("floor 0.2 kept %v (%v)", names(r.Hits), err)
 	}
 	if _, err := RerankHead(context.Background(), shortRerank{}, "q", hits("a", "b"), 2); err == nil {
 		t.Fatal("expected count mismatch error")
