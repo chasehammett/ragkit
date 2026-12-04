@@ -35,7 +35,7 @@ func (r *Report) Markdown(w io.Writer, ds *Dataset, failures int) error {
 		}
 	}
 
-	for _, name := range []string{fmt.Sprintf("served_recall@%d", o.ServeK), fmt.Sprintf("served_docs@%d", o.ServeK)} {
+	for _, name := range []string{fmt.Sprintf("served_recall@%d", o.ServeK), fmt.Sprintf("served_ansrecall@%d", o.ServeK), fmt.Sprintf("served_docs@%d", o.ServeK)} {
 		if len(r.Configs) > 0 {
 			if _, ok := r.Configs[0].Mean[name]; ok {
 				metrics = append(metrics, name)

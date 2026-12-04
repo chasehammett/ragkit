@@ -177,7 +177,7 @@ func TestWriteBEIRRoundTrip(t *testing.T) {
 // buildIndex indexes the fixture with the lexical hashing embedder.
 func buildIndex(t *testing.T, ds *Dataset) *store.Memory {
 	t.Helper()
-	m := store.NewMemory(lexicalParams())
+	m := store.NewMemory(lexical.Params{})
 	var cs []core.Chunk
 	h := embed.Hashing{Dim: 128}
 	for _, d := range ds.Corpus {

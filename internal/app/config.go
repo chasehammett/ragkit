@@ -175,7 +175,13 @@ func (c Config) LLM() llm.Completer {
 // Fingerprint identifies everything that changes stored embeddings.
 func (c Config) Fingerprint() string {
 	e := c.Embedder()
-	return fmt.Sprintf("model=%s|dp=%q|words=%d|overlap=%d", c.EmbedModel, e.DocPrefix, c.ChunkWords, c.ChunkOverlap)
+	model := c.EmbedModel
+	if c.EmbedURL == "hashing" {
+		// The built-in hashing embedder ignores RAG_EMBED_MODEL; an index
+		// built with it must never be reused with a real model.
+		model = "builtin-hashing-256"
+	}
+	return fmt.Sprintf("model=%s|dp=%q|words=%d|overlap=%d", model, e.DocPrefix, c.ChunkWords, c.ChunkOverlap)
 }
 
 // OpenStore opens Postgres if RAG_DATABASE_URL is set, else the Memory

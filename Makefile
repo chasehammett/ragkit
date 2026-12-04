@@ -1,4 +1,4 @@
-.PHONY: help build test cover lint vuln itest up down setup devserver devserver-bge scifact-data scifact wixqa-data wixqa wixqa-quick check
+.PHONY: help build test cover lint vuln itest up down setup devserver devserver-bge devserver-llm scifact-data scifact wixqa-data wixqa wixqa-quick wixqa-postgres wixqa-answers wixqa-gate check
 
 PY      ?= python3
 VENV    := devtools/modelserver/.venv
@@ -14,7 +14,10 @@ help:
 	@echo "make build test   build bin/rag and run the Go tests"
 	@echo "make wixqa-data   download WixQA (MIT) into data/wixqa"
 	@echo "make wixqa-quick  smoke test: 30 dev questions, 3 configs"
-	@echo "make wixqa        full Phase 3 baseline on WixQA dev (needs both devservers)"
+	@echo "make wixqa        full baseline on WixQA dev (needs both devservers)"
+	@echo "make wixqa-gate   CI regression gate: BM25 on WixQA dev vs the committed score (no models)"
+	@echo "make wixqa-postgres  the same configs on Postgres/pgvector, the deployed path (needs make up)"
+	@echo "make wixqa-answers   answer-level eval on 30 dev questions (needs an LLM: RAG_LLM_URL/_MODEL)"
 	@echo "make up / down    docker stack: pgvector + TEI ($(TEI_TAG))"
 	@echo "make itest        Postgres/pgvector integration test (after make up)"
 
@@ -85,6 +88,28 @@ wixqa: build
 		--config-file experiments/wixqa/baseline-configs.json --baseline dense \
 		--rerankers minilm=http://localhost:8089,bge=http://localhost:8090 \
 		--rerank-cache data/wixqa/rerank-cache --out reports/wixqa-dev
+
+wixqa-gate: build
+	RAG_EMBED_URL=hashing ./bin/rag eval --format wixqa --data data/wixqa --split dev --abstain=false \
+		--configs lexical --index data/wixqa/ci.idx --out reports/wixqa-gate \
+		--expect experiments/wixqa/ci-expect.json
+
+# The deployed path: pgvector HNSW + Postgres ts_rank_cd instead of the exact
+# in-memory store + BM25. Compare with experiments/wixqa/dev-baseline-v2.
+wixqa-postgres: build
+	$(EMBED) RAG_DATABASE_URL=postgres://rag:rag@localhost:5433/rag ./bin/rag eval --format wixqa --data data/wixqa \
+		--split dev --abstain=false --store postgres --baseline dense \
+		--config-file experiments/wixqa/postgres-configs.json --out reports/wixqa-postgres
+
+# Answer-level eval. Any OpenAI-compatible LLM works, e.g. Ollama on a Mac:
+#   RAG_LLM_URL=http://localhost:11434/v1 RAG_LLM_MODEL=qwen2.5:7b-instruct make wixqa-answers
+# Optional judge: RAG_JUDGE_URL / RAG_JUDGE_MODEL (/ RAG_JUDGE_API_KEY).
+wixqa-answers: build
+	$(EMBED) ./bin/rag answers --data data/wixqa --split dev --sample 30 --out reports/wixqa-answers
+
+# A small local LLM for smoke tests (Qwen2.5-0.5B, CPU): far too weak to judge quality.
+devserver-llm: $(VPY)
+	cd devtools/modelserver && LLM_MODEL=Qwen/Qwen2.5-0.5B-Instruct .venv/bin/uvicorn server:app --port 8091
 
 # Everything a fresh clone should pass before you trust it.
 check: build

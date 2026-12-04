@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"sort"
 	"strings"
 	"syscall"
 	"time"
@@ -23,6 +24,7 @@ import (
 	"github.com/chasehammett/ragkit/internal/rerank"
 	"github.com/chasehammett/ragkit/internal/retrieve"
 	"github.com/chasehammett/ragkit/internal/server"
+	"github.com/chasehammett/ragkit/internal/store"
 )
 
 var dummyDoc = core.Document{ID: "x", Text: "x"}
@@ -35,7 +37,7 @@ Usage:
   rag ask     [--k 6] QUESTION                  answer with citations (needs RAG_LLM_URL)
   rag serve   [--addr :8080]                    HTTP API
   rag eval    --data DIR [flags]                compare retrieval configs on a BEIR-format set
-  rag synth   --corpus FILE --n N --out DIR     generate a labeled test set with an LLM
+  rag answers --data DIR [flags]                score generated answers against reference answers
 
 Configuration is via RAG_* environment variables; see .env.example.
 `
@@ -58,7 +60,7 @@ func Main(ctx context.Context, args []string, env Env) int {
 	}
 	cmds := map[string]func(context.Context, Config, []string, Env) error{
 		"ingest": cmdIngest, "search": cmdSearch, "ask": cmdAsk,
-		"serve": cmdServe, "eval": cmdEval, "synth": cmdSynth,
+		"serve": cmdServe, "eval": cmdEval, "answers": cmdAnswers,
 	}
 	cmd, ok := cmds[args[0]]
 	if !ok {
@@ -87,6 +89,11 @@ func Main(ctx context.Context, args []string, env Env) int {
 func (e Env) embedder(cfg Config) embed.Embedder {
 	if e.Embedder != nil {
 		return e.Embedder
+	}
+	if cfg.EmbedURL == "hashing" {
+		// Built-in, model-free embedder for CI and smoke tests: lexical
+		// results are unaffected, dense results are meaningless.
+		return embed.Hashing{Dim: 256}
 	}
 	return cfg.Embedder()
 }
@@ -311,6 +318,9 @@ func cmdEval(ctx context.Context, cfg Config, args []string, env Env) error {
 	baseline := fs.String("baseline", "", "config to compare against (default: first)")
 	index := fs.String("index", "", "memory index cache path (default: <data>/ragkit-eval.idx)")
 	out := fs.String("out", "", "write report.md, report.json, and TREC runs (runs/) to this directory")
+	storeKind := fs.String("store", "memory", "memory (exact search, the default) or postgres (RAG_DATABASE_URL; pgvector HNSW + ts_rank_cd, the deployed path)")
+	expect := fs.String("expect", "", `JSON {"config": min primary metric}: exit 1 if any listed config scores lower (a regression gate)`)
+	expectTol := fs.Float64("expect-tol", 0.002, "tolerance for --expect")
 	limit := fs.Int("limit", 0, "evaluate only the first N queries (0 = all)")
 	sample := fs.Int("sample", 0, "evaluate a seeded random sample of N queries (0 = all)")
 	seed := fs.Uint64("seed", 42, "seed for --sample")
@@ -371,29 +381,20 @@ func cmdEval(ctx context.Context, cfg Config, args []string, env Env) error {
 	// Query embeddings are memoized so N configs embed each query once.
 	emb := &embed.Memo{Inner: env.embedder(cfg)}
 
-	// Evaluation always runs on the exact in-memory store so the numbers
-	// measure the model and pipeline, not ANN approximation.
-	path := *index
-	if path == "" {
-		path = strings.TrimRight(*data, "/") + "/ragkit-eval.idx"
+	if *storeKind == "postgres" {
+		if cfg.DatabaseURL == "" {
+			return errors.New("eval: --store postgres needs RAG_DATABASE_URL")
+		}
+		// One table per dataset and split, so runs never mix corpora.
+		cfg.Table = "eval_" + strings.NewReplacer("-", "_", ".", "_").Replace(ds.Name)
+	} else if *storeKind != "memory" {
+		return fmt.Errorf("eval: --store must be memory or postgres, not %q", *storeKind)
 	}
-	ecfg := cfg
-	ecfg.DatabaseURL = ""
-	ecfg.IndexPath = path
-	st, save, err := ecfg.OpenStore(ctx, emb)
+	st, err := evalStore(ctx, cfg, env, ds, *data, *index, emb, *storeKind == "postgres")
 	if err != nil {
 		return err
 	}
-	if n, _ := st.Count(ctx); n == 0 {
-		fmt.Fprintf(env.Stderr, "building eval index for %d documents at %s\n", len(ds.Corpus), path)
-		ix := &ingest.Indexer{Splitter: cfg.Splitter(), Embedder: emb, Store: st, Progress: progress(env.Stderr)}
-		if _, err := ix.Index(ctx, ds.Corpus); err != nil {
-			return err
-		}
-		if err := save(); err != nil {
-			return err
-		}
-	}
+	defer st.Close()
 
 	lm := cfg.LLM()
 	if lm != nil && *llmCache != "" {
@@ -456,6 +457,43 @@ func cmdEval(ctx context.Context, cfg Config, args []string, env Env) error {
 		}
 		fmt.Fprintf(env.Stderr, "wrote %s/report.md, report.json, runs/\n", *out)
 	}
+	if *expect != "" {
+		return checkExpect(*expect, *expectTol, rep, env)
+	}
+	return nil
+}
+
+// checkExpect compares each listed config's primary metric with its
+// committed baseline and fails on a drop larger than tol.
+func checkExpect(path string, tol float64, rep *eval.Report, env Env) error {
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return err
+	}
+	var want map[string]float64
+	if err := json.Unmarshal(b, &want); err != nil {
+		return fmt.Errorf("eval: --expect %s: %w", path, err)
+	}
+	got := map[string]float64{}
+	for _, c := range rep.Configs {
+		got[c.Name] = c.Mean[rep.Options.Primary]
+	}
+	var fails []string
+	for name, w := range want {
+		g, ok := got[name]
+		switch {
+		case !ok:
+			fails = append(fails, fmt.Sprintf("%s: not evaluated", name))
+		case g < w-tol:
+			fails = append(fails, fmt.Sprintf("%s: %s %.4f < expected %.4f", name, rep.Options.Primary, g, w))
+		default:
+			fmt.Fprintf(env.Stderr, "expect ok: %s %s %.4f (expected %.4f)\n", name, rep.Options.Primary, g, w)
+		}
+	}
+	if len(fails) > 0 {
+		sort.Strings(fails)
+		return fmt.Errorf("eval: regression: %s", strings.Join(fails, "; "))
+	}
 	return nil
 }
 
@@ -479,6 +517,41 @@ func writeReports(dir string, rep *eval.Report, ds *eval.Dataset, failures int) 
 		return err
 	}
 	return rep.WriteTREC(dir+"/runs", ds)
+}
+
+// evalStore opens (building on first use) the exact in-memory index that
+// eval and answers run on, cached at index (default <data>/ragkit-eval.idx).
+// Evaluation always uses the in-memory store so the numbers measure the
+// model and pipeline, not ANN approximation.
+func evalStore(ctx context.Context, cfg Config, env Env, ds *eval.Dataset, data, index string, emb embed.Embedder, postgres bool) (store.Store, error) {
+	path := index
+	if path == "" {
+		path = strings.TrimRight(data, "/") + "/ragkit-eval.idx"
+	}
+	ecfg := cfg
+	if !postgres {
+		ecfg.DatabaseURL = ""
+	}
+	ecfg.IndexPath = path
+	st, save, err := ecfg.OpenStore(ctx, emb)
+	if err != nil {
+		return nil, err
+	}
+	if n, _ := st.Count(ctx); n == 0 {
+		where := path
+		if postgres {
+			where = "Postgres table " + ecfg.Table
+		}
+		fmt.Fprintf(env.Stderr, "building eval index for %d documents at %s\n", len(ds.Corpus), where)
+		ix := &ingest.Indexer{Splitter: cfg.Splitter(), Embedder: emb, Store: st, Progress: progress(env.Stderr)}
+		if _, err := ix.Index(ctx, ds.Corpus); err != nil {
+			return nil, err
+		}
+		if err := save(); err != nil {
+			return nil, err
+		}
+	}
+	return st, nil
 }
 
 // usesDense reports whether any spec embeds queries.
@@ -510,34 +583,4 @@ func simpleSpecs(list string) ([]Spec, error) {
 		return nil, errors.New("eval: no configs")
 	}
 	return specs, nil
-}
-
-func cmdSynth(ctx context.Context, cfg Config, args []string, env Env) error {
-	fs := newFlags("synth", env)
-	corpus := fs.String("corpus", "", "JSONL corpus")
-	n := fs.Int("n", 200, "queries to generate")
-	out := fs.String("out", "", "output directory (BEIR format)")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if *corpus == "" || *out == "" {
-		return errors.New("synth: --corpus and --out are required")
-	}
-	c := cfg.LLM()
-	if c == nil {
-		return errors.New("synth: set RAG_LLM_URL and RAG_LLM_MODEL")
-	}
-	docs, err := ingest.LoadJSONL(*corpus)
-	if err != nil {
-		return err
-	}
-	queries, qrels, err := eval.Synthesize(ctx, c, docs, eval.SynthOptions{N: *n, Splitter: cfg.Splitter()})
-	if err != nil {
-		return err
-	}
-	if err := eval.WriteBEIR(*out, "test", docs, queries, qrels); err != nil {
-		return err
-	}
-	fmt.Fprintf(env.Stdout, "wrote %d queries to %s; spot-check queries.jsonl before trusting scores\n", len(queries), *out)
-	return nil
 }

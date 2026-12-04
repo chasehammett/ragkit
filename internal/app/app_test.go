@@ -180,9 +180,6 @@ func TestCommandErrors(t *testing.T) {
 		{"eval"},
 		{"eval", "--data", dir},
 		{"eval", "--bogus"},
-		{"synth"},
-		{"synth", "--corpus", "x", "--out", "y"},
-		{"synth", "--bogus"},
 	}
 	for _, args := range cases {
 		if r := cli(t, vars, args...); r.code == 0 {
@@ -198,9 +195,6 @@ func TestCommandErrors(t *testing.T) {
 	llm := map[string]string{"RAG_INDEX": filepath.Join(dir, "x.idx"), "RAG_LLM_URL": "http://127.0.0.1:1"}
 	if r := cli(t, llm, "ask", "q"); r.code != 1 {
 		t.Error("ask with corrupt index")
-	}
-	if r := cli(t, llm, "synth", "--corpus", filepath.Join(dir, "missing"), "--out", dir); r.code != 1 {
-		t.Error("synth missing corpus")
 	}
 }
 
@@ -223,6 +217,9 @@ func fakeModels(t *testing.T) *httptest.Server {
 			if strings.Contains(req.Messages[0].Content, "search queries") {
 				reply = "Which fuel powers a launch vehicle?"
 			}
+			if strings.Contains(req.Messages[0].Content, "You grade answers") {
+				reply = `{"correctness": "partial", "faithful": true}`
+			}
 			json.NewEncoder(w).Encode(map[string]any{"choices": []any{map[string]any{"message": map[string]string{"content": reply}}}})
 		default:
 			w.WriteHeader(404)
@@ -230,7 +227,7 @@ func fakeModels(t *testing.T) *httptest.Server {
 	}))
 }
 
-func TestEvalAskSynthWithModels(t *testing.T) {
+func TestEvalAskWithModels(t *testing.T) {
 	srv := fakeModels(t)
 	defer srv.Close()
 	dir := t.TempDir()
@@ -275,32 +272,6 @@ func TestEvalAskSynthWithModels(t *testing.T) {
 	r = cli(t, vars, "ask", "what", "do", "rockets", "burn")
 	if r.code != 0 || !strings.Contains(r.stdout, "liquid fuel [1]") || !strings.Contains(r.stdout, "Sources:") {
 		t.Fatal(r)
-	}
-	syn := filepath.Join(dir, "syn")
-	r = cli(t, map[string]string{"RAG_LLM_URL": srv.URL, "RAG_CHUNK_WORDS": "50", "RAG_CHUNK_OVERLAP": "5"},
-		"synth", "--corpus", filepath.Join(dir, "corpus.jsonl"), "--n", "5", "--out", syn)
-	// MinWords (40) filters every passage in this tiny corpus.
-	if r.code != 1 || !strings.Contains(r.stderr, "no passages with at least 40 words") {
-		t.Fatal(r)
-	}
-}
-
-func TestSynthWritesDataset(t *testing.T) {
-	srv := fakeModels(t)
-	defer srv.Close()
-	dir := t.TempDir()
-	long := strings.Repeat("rockets burn liquid fuel to reach orbit ", 10)
-	os.WriteFile(filepath.Join(dir, "c.jsonl"), []byte(`{"id":"r","title":"Rockets","text":"`+long+`"}`+"\n"), 0o644)
-	out := filepath.Join(dir, "syn")
-	r := cli(t, map[string]string{"RAG_LLM_URL": srv.URL}, "synth", "--corpus", filepath.Join(dir, "c.jsonl"), "--n", "3", "--out", out)
-	if r.code != 0 || !strings.Contains(r.stdout, "wrote 1 queries") {
-		t.Fatal(r)
-	}
-	if b, _ := os.ReadFile(filepath.Join(out, "queries.jsonl")); !strings.Contains(string(b), "launch vehicle") {
-		t.Fatal(string(b))
-	}
-	if r := cli(t, map[string]string{"RAG_LLM_URL": srv.URL}, "synth", "--corpus", filepath.Join(dir, "c.jsonl"), "--n", "3", "--out", filepath.Join(dir, "c.jsonl", "x")); r.code != 1 {
-		t.Fatal("unwritable", r)
 	}
 }
 

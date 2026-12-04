@@ -184,6 +184,14 @@ func Run(ctx context.Context, ds *Dataset, pipes []*retrieve.Pipeline, opt Optio
 					}
 					metrics := Score(docs, ds.Qrels[qid], opt.Ks)
 					maps.Copy(metrics, Served(ids, ds.Qrels[qid], opt.ServeK))
+					if ref := ds.Answers[qid]; ref != "" {
+						served := res.Hits[:min(opt.ServeK, len(res.Hits))]
+						texts := make([]string, len(served))
+						for j, h := range served {
+							texts[j] = h.Chunk.Text
+						}
+						metrics[fmt.Sprintf("served_ansrecall@%d", opt.ServeK)] = AnswerRecall(texts, ref)
+					}
 					if ev := ds.Evidence[qid]; len(ev) > 0 {
 						texts := make([]string, len(res.Hits))
 						for j, h := range res.Hits {

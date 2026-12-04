@@ -1,0 +1,63 @@
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - name: Vet
+        run: go vet ./...
+      - name: Unit tests (race detector)
+        run: go test -race -count=1 ./...
+      - name: Staticcheck
+        run: go run honnef.co/go/tools/cmd/staticcheck@latest ./...
+      - name: Build
+        run: go build -o bin/rag ./cmd/rag
+      - name: Known vulnerabilities in the built binary
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest -mode=binary bin/rag
+
+  # Retrieval regression gate. BM25 needs no model and is deterministic, so
+  # this runs on every push: WixQA dev, lexical config, compared with the
+  # committed score. It catches regressions in chunking, BM25, the chunk to
+  # document merge, metrics and reporting. Dense and reranked configs need
+  # the model server; run `make wixqa` for those.
+  eval-gate:
+    runs-on: ubuntu-latest
+    needs: test
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/cache@v6
+        with:
+          path: data/wixqa
+          key: wixqa-v1-${{ hashFiles('devtools/get_wixqa.py') }}
+      - name: Fetch WixQA (MIT)
+        run: python3 devtools/get_wixqa.py data/wixqa
+      - name: Build
+        run: go build -o bin/rag ./cmd/rag
+      - name: Evaluate and compare with the committed baseline
+        env:
+          RAG_EMBED_URL: hashing
+          RAG_INDEX: ci.idx
+        run: |
+          ./bin/rag eval --format wixqa --data data/wixqa --split dev --abstain=false \
+            --configs lexical --index ci.idx --out reports/ci \
+            --expect experiments/wixqa/ci-expect.json
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: eval-report
+          path: reports/ci
