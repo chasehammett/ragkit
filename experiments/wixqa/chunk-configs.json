@@ -1,0 +1,5 @@
+[
+ {"name": "lexical", "mode": "lexical"},
+ {"name": "dense", "mode": "dense"},
+ {"name": "convex-a0.6", "mode": "hybrid", "fusion": "convex", "alpha": 0.6}
+]

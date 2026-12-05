@@ -18,7 +18,54 @@ MIT license; see DATA-LICENSE.md.
 Splits (fixed seed, in internal/eval/wixqa.go): dev = 200 Simulated + 100
 ExpertWritten; test = the other 100 ExpertWritten, untouched until Phase 12.
 
+## Current results (dev-baseline-v2, after the review fixes)
+
+Same retrieval scores as the first baseline (identical rankings), with the
+latency skew fixed and two new measures of what reaches the LLM. Full
+report: dev-baseline-v2/report.md.
+
+| config | nDCG@10 | served_recall@6 | served_ansrecall@6 | p50 latency |
+|---|---:|---:|---:|---:|
+| lexical (BM25) | 0.324 | 0.407 | 0.701 | 2 ms |
+| dense | 0.527 | 0.628 | 0.730 | 3 ms |
+| hybrid RRF k=60 | 0.510 | 0.618 | 0.733 | 11 ms |
+| hybrid convex a=0.6 (default) | **0.552** | **0.664** | **0.744** | 11 ms |
+| convex + MiniLM rerank@20 | 0.536 | 0.641 | 0.743 | 657 ms cold |
+| convex + bge-reranker-base@20 | 0.536 | 0.622 | 0.744 | 5.2 s cold (p95 19.4 s) |
+
+Dense configs add 17 ms (p50) to embed the query. Reranker latency was
+timed cold, one query at a time, on 30 questions (rerank-latency-cold/).
+served_recall@6: share of labeled articles with a chunk among the 6 chunks
+`/ask` sends. served_ansrecall@6: share of the expert answer's terms present
+in those 6 chunks.
+
+### Chunk size (dev, 300 queries; paired test against 200 words)
+
+| chunk words / overlap | chunks | convex nDCG@10 | p vs 200 | convex served_ansrecall@6 | p vs 200 |
+|---|---:|---:|---:|---:|---:|
+| 150 / 20 | 22,015 | 0.526 | 0.010 | 0.701 | <0.001 |
+| **200 / 30 (default)** | 17,279 | 0.552 | | 0.744 | |
+| 300 / 45 | 12,539 | 0.561 | 0.40 | 0.776 | <0.001 |
+
+150 words is significantly worse. 300 words is not significantly better at
+ranking; it carries more of the expert answer, but by sending about 50% more
+text in the same 6 chunks, so the default stays 200 until 300 is compared at
+an equal token budget. Reports: chunks-150/, chunks-300/.
+
+### Answer-level smoke run
+
+`rag answers` on 10 dev questions with Qwen2.5-0.5B on CPU, the only LLM in
+this environment (answers-smoke-qwen0.5b/). It proves the pipeline end to
+end, not answer quality: ans_ctx_recall 0.780, ans_f1 0.123, cite_valid
+1.000, but the model cited a source in only 5 of 10 answers. Real numbers
+need a capable model: `make wixqa-answers` with RAG_LLM_URL set.
+
 ## Phase 3 baseline (dev, 300 queries, embedder bge-small-en-v1.5)
+
+First run, kept for the record. Its latency column is wrong for comparing
+configs: query embeddings were cached across configs, so only dense paid
+for them (fixed in v2 above).
+
 
 | config | nDCG@10 | recall@10 | recall@20 | p50 latency |
 |---|---:|---:|---:|---:|

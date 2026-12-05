@@ -5,6 +5,126 @@ that changed a decision, with the reason. Newest first. Fixes name what
 was wrong, why it mattered, and what changed. Experiment details live in
 `experiments/*/README.md` and `docs/PLAN.md`; this file is the index.
 
+## 2026-12-04: independent review findings, all fixed or measured
+
+An adversarial review of a fresh clone (commit `d5e71fc`) ran the tests,
+deliberately broke the code 24 ways, probed error paths with the real
+binary, and scanned all of git history. Everything below came from that
+review. The review itself is a separate doc.
+
+### Fixed: bugs
+- **A failed re-upload deleted the document.** `Index` deleted a document's
+  chunks before embedding the new version, so any embedder outage during a
+  re-index lost the document (reproduced: search went from `[keys.md#0]` to
+  `[]`; on Postgres the delete was committed, so the loss was permanent).
+  Stores now have `ReplaceDocuments`, which swaps a document's chunks
+  atomically (one transaction on Postgres, one lock in memory), and
+  `Index` embeds first. Re-running the same probe now keeps the old
+  version. Indexing also streams batch by batch instead of chunking the
+  whole corpus into memory first (a 58 MB file had peaked at 383 MB).
+- **Binary files were indexed as text.** 4 KB of random bytes saved as
+  `.md` came back as search hit #2. `core.CheckText` rejects NUL bytes,
+  invalid UTF-8, and text that is more than 5% control or replacement
+  characters: directory ingest skips such files and names them, JSONL
+  ingest fails with the line number, and the upload API returns 400.
+- **The answer context had no budget.** `ask` sent every retrieved chunk,
+  up to `k` = 100 (about 27k tokens), with no check against the LLM's
+  context. Default budget is now 4,000 tokens (`RAG_CONTEXT_TOKENS`).
+- **Citations were never checked.** Answers now report `citations`,
+  `invalid_citations` (numbers with no such source) and `uncited`; the CLI
+  warns on both.
+- **A post-rerank score floor compared two scales.** Candidates below the
+  rerank depth kept first-stage scores (RRF ~0.03, convex 0 to 1) while the
+  head had reranker logits, so unreranked chunks could pass a floor on
+  their old scores. They now sit just below the lowest reranked score.
+- **MMR could not work on Postgres.** Its searches never returned
+  embeddings, so MMR would fail with "chunk has no embedding" (found by
+  reading the code). Postgres hits now carry embeddings.
+- **An index built with the test-only hashing embedder could be reused with
+  a real model**, because the fingerprint recorded the model name instead
+  of the embedder actually used. Fixed; found while adding CI.
+- **The out-of-the-box default was not the measured best.** It was hybrid
+  RRF, which scored 0.510 nDCG@10 on WixQA dev, below plain dense (0.527).
+  Default is now convex fusion at alpha 0.6 (0.552 WixQA, 0.885 SciFact),
+  set by `RAG_FUSION` / `RAG_ALPHA`. Neither gain over dense is significant
+  after Holm correction. This replaces the SciFact pre-registration's
+  "keep RRF" decision, which predates any measurement of RRF against dense.
+
+### Fixed: measurement
+- **The latency column was wrong for comparing configs.** The eval caches
+  query embeddings, so the first config to embed paid for it and every
+  later one got cache hits. Dense showed 98 ms against hybrid's 10 ms,
+  though hybrid does strictly more work. Queries are now embedded once
+  before any config runs: dense measures 3 ms, convex 11 ms, plus 17 ms
+  (p50) to embed the query, reported on its own line. Reports also flag
+  rerank cache hits, since a warm cache makes reranking look free.
+- **Reranker latency, timed cold, one query at a time:** MiniLM p50 657 ms;
+  bge-reranker-base p50 5.2 s, p95 19.4 s on a 2-core CPU. The earlier
+  2.6 s and 17.9 s figures had four queries competing for two cores.
+- **The eval measured documents, but the LLM receives chunks.** New
+  `served_recall@6` scores the 6 chunks `/ask` sends exactly as sent:
+  convex delivers a labeled article for 66.4% against dense's 62.8%, and
+  the bge reranker lowers it to 62.2%. `served_docs@6` shows the 6 chunks
+  come from about 4.7 distinct articles.
+- **The chunk-to-document merge in the eval was untested.** Breaking it
+  left every test green, and since `Score` does not deduplicate, a
+  multi-chunk document would count several times. A regression test now
+  fails on that exact mutation.
+
+### Added
+- **Answer-level evaluation (`rag answers`).** No-LLM metrics:
+  `ans_ctx_recall` (expert-answer terms present in the context), `ans_f1`
+  against the expert answer, `cite_valid`, `cited`, `cite_relevant`,
+  `refused`. With `RAG_JUDGE_URL`, an LLM judge adds correctness and
+  faithfulness, and `--agreement review.jsonl` reports Cohen's kappa
+  against human labels before the judge is trusted. The retrieval eval also
+  reports `served_ansrecall@6`: about 74% of expert-answer terms reach the
+  model for every dense-based config, 70% for BM25.
+- **CI** (`.github/workflows/ci.yml`): vet, race tests, staticcheck,
+  govulncheck, and a WixQA regression gate. BM25 on WixQA dev needs no model
+  and is deterministic, so every push is compared against the committed
+  score (`rag eval --expect experiments/wixqa/ci-expect.json`).
+- **`rag eval --store postgres`** scores the deployed path (pgvector HNSW +
+  `ts_rank_cd`) instead of the exact in-memory store with BM25. Not yet
+  run: Postgres is unavailable in this environment. Run
+  `make up && make wixqa-postgres`.
+- **Abstention floor, validated on held-out data.** The README's `min_score`
+  0.35 was the training-split threshold (0.346) keeping 90% of answerable
+  SciFact claims for convex + bge rerank, but it was never documented or
+  tested out of sample. `--abstain-floor` applies a fixed floor: on SciFact
+  dev, 0.346 keeps 88.3% of answerable claims and declines 54.5% of
+  unanswerable ones (AUROC 0.836 dev vs 0.839 train). The SciFact dev
+  nDCG@10 for that config reproduced exactly (0.8751).
+
+- **Chunk size, measured for the first time** (WixQA dev, paired test
+  against the 200-word default). 150 words: convex nDCG@10 0.526, worse
+  (p = 0.010). 300 words: 0.561, not significantly better (p = 0.40); it
+  carries more of the expert answer (0.776 vs 0.744, p < 0.001), but only
+  by sending about 50% more text. Default stays 200.
+- **Answer-eval smoke run** with Qwen2.5-0.5B (the only LLM available here):
+  the pipeline works end to end; the model cited sources in only 5 of 10
+  answers, which the new `uncited` check catches. Not a quality result.
+
+- **BM25's b parameter may be wrong for WixQA.** While checking that the CI
+  gate fails on regressions, b = 0.75 scored 0.3396 against 0.3241 for the
+  BEIR/Anserini default b = 0.4 (help articles are longer than abstracts).
+  Not adopted: found on dev by accident, not tuned or tested. The gate
+  itself was verified: removing IDF drops BM25 to 0.2229 and fails CI.
+
+### Removed
+- **`rag synth`.** WixQA ships 6,221 synthetic questions with human-written
+  answers, and synth's single-positive labels were weaker.
+- **The Kestrel Ridge test bed** moved to the `kestrel-testbed` branch. No
+  code loaded its 67 documents or 200 questions, and its HTML and PDF files
+  could not be ingested; it returns when access control (plan Phase 5) is
+  built.
+
+### Corrected
+- The chunk package called itself "structure-aware"; it splits on
+  separators. Its comment also said a word is about 0.75 tokens; measured
+  on WixQA, 200-word chunks are median 212 bge tokens, and 10 of 17,279
+  exceed the 512-token limit.
+
 ## 2026-12-02 (evening): ready to run from a fresh clone
 
 ### Fixed

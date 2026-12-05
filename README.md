@@ -3,7 +3,7 @@
 Retrieval-augmented generation in Go: chunking, vector embeddings, hybrid
 (dense + BM25) retrieval, cross-encoder reranking, grounded answers with
 citations, and an evaluation harness that tells you, with significance tests,
-whether a change actually improved retrieval.
+whether a change actually improved retrieval and the answers built from it.
 
 Every model call goes over an OpenAI-compatible or TEI HTTP API, so the same
 binary runs against self-hosted models (TEI, vLLM, Ollama) or hosted APIs.
@@ -13,10 +13,33 @@ local work and evaluation.
 ```
             ┌─────────── first stage ───────────┐
 query ──┬──▶ embed ─▶ vector search (cosine) ──┐ │
-        │                                      ├─▶ RRF fuse ─▶ top N ─▶ cross-encoder rerank ─▶ top k ─▶ LLM answer [1][2]
+        │                                      ├─▶ convex fuse ─▶ top N ─▶ cross-encoder rerank ─▶ top k ─▶ LLM answer [1][2]
         └──▶ lexical search (BM25 / tsvector) ─┘ │
             └───────────────────────────────────┘
 ```
+
+## Results on WixQA (primary benchmark)
+
+[WixQA](https://huggingface.co/datasets/Wix/WixQA) (MIT) is a real company
+help center: 6,221 Wix articles, with questions from real support tickets
+and user chats answered by Wix's support experts. Tuned on 300 dev
+questions; 100 real tickets are held back for one final pre-registered run.
+[experiments/wixqa](experiments/wixqa/README.md)
+
+| config | nDCG@10 | expert-answer terms reaching the LLM | p50 latency |
+|---|---:|---:|---:|
+| BM25 | 0.324 | 0.701 | 2 ms |
+| dense (bge-small) | 0.527 | 0.730 | 3 ms + 17 ms query embedding |
+| **convex hybrid, alpha 0.6 (default)** | **0.552** | **0.744** | 11 ms + 17 ms |
+| + bge-reranker-base @20 | 0.536 | 0.744 | 5.2 s (CPU) |
+
+- Hybrid is ahead of dense but not significantly (Holm p = 0.076).
+- Rerankers do not help ranking here, and the bge reranker slightly lowers
+  how often a labeled article reaches the LLM (62.2% vs 66.4%).
+- Chunk size: 150 words is significantly worse (0.526); 300 words scores
+  0.561 but not significantly better, and sends 50% more text, so 200 stays.
+- WixQA labels are sparse (about 1.2 articles per question), so retrieval
+  scores are a lower bound; `rag answers` scores the answers themselves.
 
 ## Results on SciFact
 
@@ -59,7 +82,7 @@ spec used for evaluation and serving.
 ```json
 [{"name": "prod", "mode": "hybrid", "fusion": "convex", "alpha": 0.6,
   "reranker": "bge", "rerank_depth": 10,
-  "post_rerank": [{"type": "min_score", "min": 0.35}],
+  "post_rerank": [{"type": "min_score", "min": 0.346}],
   "context": {"max_tokens": 1000, "order": "edges"}}]
 ```
 
@@ -68,6 +91,12 @@ spec used for evaluation and serving.
 run exactly the first one, so the config you measured is the config you
 ship. When nothing survives the post-rerank floor, `ask` returns "I could
 not find this in the provided documents." without calling the LLM.
+
+The 0.346 floor is not a guess. It is the score that kept 90% of answerable
+SciFact training claims for this exact config (bge reranker logits). Applied
+unchanged to the held-out dev split, it keeps 88.3% of answerable claims and
+declines 54.5% of unanswerable ones. It is specific to that reranker:
+recalibrate with `rag eval --abstain-floor` for any other.
 
 ## Run it on your computer
 
@@ -145,8 +174,17 @@ bin/rag eval --format scifact --data raw/scifact/data --split train --sample 300
   --config-file grid.json --rerankers bge=http://localhost:8090 \
   --rerank-cache cache/rerank --llm-cache cache/llm.jsonl --select best.json --out reports/x
 
-# No labels? Generate a test set from your own corpus with an LLM:
-bin/rag synth --corpus my-corpus.jsonl --n 300 --out ./data/mine
+# Score a fixed abstention floor chosen on another split:
+bin/rag eval --format scifact --data raw/scifact/data --split dev --abstain-floor 0.346 ...
+
+# Regression gate: exit 1 if a config scores below the committed number (CI uses this):
+bin/rag eval ... --expect experiments/wixqa/ci-expect.json
+
+# The deployed path (pgvector + ts_rank_cd) instead of the exact in-memory store:
+RAG_DATABASE_URL=postgres://... bin/rag eval ... --store postgres
+
+# Answer-level evaluation against the reference answers (needs an LLM):
+RAG_LLM_URL=... RAG_LLM_MODEL=... bin/rag answers --data data/wixqa --sample 30 --out reports/answers
 ```
 
 What the report gives you:
@@ -159,20 +197,29 @@ What the report gives you:
 - **Paired randomization test** (10,000 sign-flip permutations) of each config
   against the baseline, plus per-query win/loss/tie counts. A +0.01 nDCG on
   300 queries is often noise; the p-value tells you which.
-- **p50/p95 latency** per config, end to end.
+- **p50/p95 latency** per config. Query embeddings are computed once before
+  any config runs and reported on their own line, so configs are timed
+  alike; reranker cache hits are flagged, since they make reranking look free.
+- **What reaches the LLM**: `served_recall@6` and `served_ansrecall@6` score
+  the 6 chunks `/ask` sends as sent (no merging into documents), and
+  `served_docs@6` counts the distinct documents among them.
 - **Misses**: queries where the best config scored zero, with the expected
   document and what came back first. This is where error analysis starts.
 - `report.json` has every query's ranking and metrics for deeper digging.
 
-Evaluation always runs on the exact in-memory store, so scores measure the
-embedding model and pipeline rather than HNSW approximation error. Document
-relevance is scored after collapsing chunks to their parent document.
+Evaluation runs on the exact in-memory store by default, so scores measure
+the embedding model and pipeline rather than HNSW approximation error.
+Document relevance is scored after collapsing chunks to their parent
+document.
 
-About `synth`: each generated question has exactly one judged positive, so
-other documents that also answer it count as misses (scores are a lower
-bound), and LLM-written questions lean on the passage's vocabulary, which
-flatters BM25. It is good for comparing configs on your data; spot-check
-`queries.jsonl` before trusting absolute numbers.
+`rag answers` asks every question with the serving pipeline and scores the
+answers without an LLM: `ans_ctx_recall` (expert-answer terms present in
+the context), `ans_f1` against the expert answer, `cite_valid`, `cited`,
+`cite_relevant` and `refused`. Set `RAG_JUDGE_URL` / `RAG_JUDGE_MODEL` for
+an LLM judge (correctness and faithfulness). It writes `review.jsonl`: fill
+in `human_correct` / `human_faithful` for about 30 items, then
+`rag answers --agreement review.jsonl` reports Cohen's kappa. Don't trust
+the judge below about 0.6.
 
 ## HTTP API (`rag serve`)
 
@@ -223,14 +270,17 @@ All via `RAG_*` environment variables; see [.env.example](.env.example).
 
 | variable | default | |
 |---|---|---|
-| `RAG_EMBED_URL` / `_MODEL` / `_API_KEY` | `http://localhost:8089/v1`, `BAAI/bge-small-en-v1.5` | OpenAI-compatible embeddings |
+| `RAG_EMBED_URL` / `_MODEL` / `_API_KEY` | `http://localhost:8089/v1`, `BAAI/bge-small-en-v1.5` | OpenAI-compatible embeddings; `hashing` = built-in model-free embedder for CI |
 | `RAG_EMBED_PREFIX` | `bge` | `bge`, `e5`, `nomic`, `none` |
 | `RAG_RERANK_URL` / `_FORMAT` / `_MODEL` | unset, `tei` | `tei` or `cohere` (also vLLM, Jina) |
-| `RAG_LLM_URL` / `_MODEL` / `_API_KEY` | unset | for `ask` and `synth` |
+| `RAG_LLM_URL` / `_MODEL` / `_API_KEY` | unset | for `ask` and `answers` |
+| `RAG_JUDGE_URL` / `_MODEL` / `_API_KEY` | unset | judge model for `answers` |
 | `RAG_DATABASE_URL` / `RAG_TABLE` | unset, `rag_chunks` | Postgres + pgvector |
 | `RAG_INDEX` | `ragkit.idx` | in-memory index file when no database |
 | `RAG_CHUNK_WORDS` / `_OVERLAP` | 200 / 30 | |
 | `RAG_MODE` / `RAG_CANDIDATES` | `hybrid` / 50 | |
+| `RAG_FUSION` / `RAG_ALPHA` | `convex` / 0.6 | hybrid fusion: `convex` (measured best) or `rrf` |
+| `RAG_CONTEXT_TOKENS` | 4000 | answer context budget; 0 = no cap |
 | `RAG_API_KEY` | unset | bearer token for `serve` |
 | `RAG_PIPELINE` / `RAG_RERANKERS` | unset | JSON pipeline spec for search/ask/serve; named rerankers `name=url,...` |
 
@@ -257,7 +307,7 @@ internal/lexical     BM25
 internal/store       Store interface; Memory (exact) and Postgres (pgvector)
 internal/retrieve    dense / lexical / hybrid RRF pipeline with optional rerank
 internal/rerank      TEI and Cohere-format rerank client
-internal/eval        metrics, BEIR + SciFact + WixQA loaders, runner, significance, abstention, report, TREC runs, synth
+internal/eval        metrics, BEIR + SciFact + WixQA loaders, runner, significance, abstention, answer eval, report, TREC runs
 internal/assemble    context assembly: token budget, sentence compression, ordering
 internal/llm         chat completions client
 internal/server      HTTP API and grounded answers

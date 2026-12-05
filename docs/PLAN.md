@@ -78,6 +78,16 @@ Each phase ends with a measurable acceptance check and a commit.
   in THIRD_PARTY_LICENSES.md; SciFact-derived files keep CC BY-NC 2.0 / CC
   BY-SA 4.0. WixQA is MIT.
 
+- **D6 Default fusion (revises the SciFact pre-registration).** The
+  pre-registered rule kept RRF unless convex was significantly better. RRF
+  was never measured against dense; on WixQA it scores below dense (0.510 vs
+  0.527), while convex is ahead on both benchmarks (not significant after
+  Holm). Default changed to convex 0.6; the choice is reversible with
+  `RAG_FUSION=rrf`.
+- **D7 Review-first order.** After the independent review, measurement fixes
+  and answer evaluation came before phases 7 and 8 (model comparison,
+  fine-tuning): no model work until answers can be scored.
+
 ## Risks
 
 - Questions and documents written by the same author share vocabulary,
@@ -91,17 +101,17 @@ Each phase ends with a measurable acceptance check and a commit.
 
 | # | phase | status |
 |---|---|---|
-| 1 | Safety corpus | done (67 docs) |
-| 2 | Eval sets | done (Kestrel 200 validated; WixQA loader + fixed split) |
-| 3 | Baseline | done (WixQA dev: convex hybrid 0.552 nDCG@10) |
+| 1 | Safety corpus | built (67 docs); parked on branch `kestrel-testbed` until Phase 5 loads it |
+| 2 | Eval sets | done (WixQA loader + fixed split; Kestrel questions on its branch) |
+| 3 | Baseline | done: retrieval 0.552 nDCG@10 (convex) and served answer recall 0.744; latency re-measured after the caching fix |
 | 4 | Ingestion | not started |
 | 5 | Access control | not started |
 | 6 | Injection defense | not started |
 | 7 | Models | not started |
 | 8 | Fine-tuning | not started |
-| 9 | Answer evaluation | not started |
-| 10 | Abstention | not started |
-| 11 | Production | not started |
+| 9 | Answer evaluation | harness built (`rag answers`, judge, kappa); needs a capable LLM to produce numbers |
+| 10 | Abstention | floor 0.346 calibrated on SciFact train, validated on dev (88.3% kept, 54.5% declined); WixQA has no unanswerable questions |
+| 11 | Production | partial: atomic re-index, input validation, context budget, citation checks, CI; Postgres eval path built, not yet run |
 | 12 | Final test | not started |
 
 ## Log
@@ -125,3 +135,10 @@ Each phase ends with a measurable acceptance check and a commit.
   Holm. Rerankers (MiniLM, bge-reranker-base) give no gain. Found that
   WixQA labels are sparse (judged@10 = 0.088), so retrieval metrics are a
   lower bound; answer-level grading matters more than planned.
+- 2026-12-04: Independent review of a fresh clone (separate doc). Fixed:
+  data loss on failed re-index, binary input indexed, no context budget,
+  unchecked citations, mixed score scales after reranking, MMR on Postgres,
+  latency skew from the embedding cache, untested chunk-to-document merge.
+  Added `rag answers`, CI with a WixQA gate, `eval --store postgres`, a
+  held-out abstention floor. Removed `rag synth`; Kestrel moved to its own
+  branch. Details in CHANGELOG.md.
