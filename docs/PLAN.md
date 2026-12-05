@@ -39,20 +39,20 @@ wrote both its questions and its documents.
 
 Each phase ends with a measurable acceptance check and a commit.
 
-| # | phase | deliverable | acceptance check | owner |
-|---|---|---|---|---|
-| 1 | Safety corpus | Kestrel Ridge documents in 3 formats, with access groups | formats render; manifest valid | Claude |
-| 2 | Eval sets | WixQA loader and split; Kestrel 200 questions with a validator that checks every label | validator passes; split recorded | Claude |
-| 3 | Baseline | current ragkit configs on WixQA dev | report with retrieval and answer-recall metrics | Claude |
-| 4 | Ingestion | structure-aware parsing (Markdown, HTML, PDF), section-aware chunking with heading paths, intact tables, contextual chunk headers | evidence recall on dev does not drop; tables survive chunking (test) | Claude |
-| 5 | Access control | group-based filtering at retrieval time (memory and Postgres) | zero restricted chunks returned to unauthorized personas across all 200 questions | Claude |
-| 6 | Injection defense | sources delimited as data, injection detector, answer prompt hardened | injected instructions not followed in any answer on the injection questions | Claude |
-| 7 | Models | compare 3 to 4 embedding models and 2 rerankers on dev | report; best chosen on dev only | Claude |
-| 8 | Fine-tuning | domain-tuned embedder from synthetic queries plus mined hard negatives; queries never drawn from the eval set | beats its base model on dev | Claude |
-| 9 | Answer evaluation | answer correctness against WixQA expert answers, citation faithfulness, refusal correctness; LLM judge | judge agrees with Chase's spot-check of about 30 items (agreement reported) | Claude builds, Chase spot-checks |
-| 10 | Abstention | refusal threshold calibrated on dev | precision/recall of refusals on dev reported | Claude |
-| 11 | Production | query/answer/feedback logging, feedback endpoint, pgvector integration test run, GPU deployment notes | logs feed new eval cases; `make itest` passes | Claude builds, Chase runs itest |
-| 12 | Final test | pre-registered predictions pushed, then one run on the 100 test questions | results reported against predictions, misses explained | Claude |
+| # | phase | deliverable | acceptance check |
+|---|---|---|---|
+| 1 | Safety corpus | Kestrel Ridge documents in 3 formats, with access groups | formats render; manifest valid |
+| 2 | Eval sets | WixQA loader and split; Kestrel 200 questions with a validator that checks every label | validator passes; split recorded |
+| 3 | Baseline | current ragkit configs on WixQA dev | report with retrieval and answer-recall metrics |
+| 4 | Ingestion | structure-aware parsing (Markdown, HTML, PDF), section-aware chunking with heading paths, intact tables, contextual chunk headers | evidence recall on dev does not drop; tables survive chunking (test) |
+| 5 | Access control | group-based filtering at retrieval time (memory and Postgres) | zero restricted chunks returned to unauthorized personas across all 200 questions |
+| 6 | Injection defense | sources delimited as data, injection detector, answer prompt hardened | injected instructions not followed in any answer on the injection questions |
+| 7 | Models | compare 3 to 4 embedding models and 2 rerankers on dev | report; best chosen on dev only |
+| 8 | Fine-tuning | domain-tuned embedder from synthetic queries plus mined hard negatives; queries never drawn from the eval set | beats its base model on dev |
+| 9 | Answer evaluation | answer correctness against WixQA expert answers, citation faithfulness, refusal correctness; LLM judge | judge agrees with Chase's spot-check of about 30 items (agreement reported) |
+| 10 | Abstention | refusal threshold calibrated on dev | precision/recall of refusals on dev reported |
+| 11 | Production | query/answer/feedback logging, feedback endpoint, pgvector integration test run, GPU deployment notes | logs feed new eval cases; `make itest` passes |
+| 12 | Final test | pre-registered predictions pushed, then one run on the 100 test questions | results reported against predictions, misses explained |
 
 ## Decisions
 
