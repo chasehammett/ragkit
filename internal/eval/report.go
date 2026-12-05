@@ -115,6 +115,12 @@ func (r *Report) Markdown(w io.Writer, ds *Dataset, failures int) error {
 		for _, c := range withAbs {
 			fmt.Fprintf(&b, "| %s | %.3f | %.3f | %.4g |\n", cell(c.Name), c.Abstain.AUROC, c.Abstain.DeclinedAtRec90, c.Abstain.Threshold90)
 		}
+		if f := withAbs[0].Abstain.Floor; f != nil {
+			fmt.Fprintf(&b, "\nFixed floor %.4g (chosen on another split), applied unchanged here:\n\n| config | answerable kept | unanswerable declined |\n|---|---:|---:|\n", *f)
+			for _, c := range withAbs {
+				fmt.Fprintf(&b, "| %s | %.3f | %.3f |\n", cell(c.Name), c.Abstain.KeptAtFloor, c.Abstain.DeclinedAtFloor)
+			}
+		}
 	}
 
 	if failures > 0 && ds != nil && len(r.Configs) > 0 {

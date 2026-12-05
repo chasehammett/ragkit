@@ -40,6 +40,9 @@ type Options struct {
 	// those chunks as they are, without the dedupe-to-documents step, so
 	// it measures what actually reaches the model.
 	ServeK int
+	// AbstainFloor, if set, is a fixed top-score threshold to evaluate
+	// (calibrated on train, applied unchanged to dev).
+	AbstainFloor *float64
 }
 
 func (o Options) withDefaults() Options {
@@ -246,7 +249,7 @@ func Run(ctx context.Context, ds *Dataset, pipes []*retrieve.Pipeline, opt Optio
 		}
 		aggregate(&cr, opt)
 		if len(ds.Unanswerable) > 0 {
-			ab, err := abstention(ctx, p, ds, cr.Queries)
+			ab, err := abstention(ctx, p, ds, cr.Queries, opt.AbstainFloor)
 			if err != nil {
 				return nil, err
 			}
@@ -376,9 +379,15 @@ type Abstention struct {
 	// unanswerable queries that would be correctly declined.
 	Threshold90     float64 `json:"threshold_at_90_recall"`
 	DeclinedAtRec90 float64 `json:"declined_at_90_recall"`
+	// When Options.AbstainFloor is set (a threshold chosen on another
+	// split), the share of answerable queries it keeps and of unanswerable
+	// queries it declines on this split.
+	Floor           *float64 `json:"floor,omitempty"`
+	KeptAtFloor     float64  `json:"kept_at_floor,omitempty"`
+	DeclinedAtFloor float64  `json:"declined_at_floor,omitempty"`
 }
 
-func abstention(ctx context.Context, p *retrieve.Pipeline, ds *Dataset, answered []QueryResult) (*Abstention, error) {
+func abstention(ctx context.Context, p *retrieve.Pipeline, ds *Dataset, answered []QueryResult, floor *float64) (*Abstention, error) {
 	ids := make([]string, 0, len(ds.Unanswerable))
 	for id := range ds.Unanswerable {
 		ids = append(ids, id)
@@ -408,6 +417,23 @@ func abstention(ctx context.Context, p *retrieve.Pipeline, ds *Dataset, answered
 			}
 		}
 		ab.DeclinedAtRec90 = safeDiv(float64(declined), float64(len(neg)))
+	}
+	if floor != nil {
+		f := *floor
+		kept, declined := 0, 0
+		for _, s := range pos {
+			if s >= f {
+				kept++
+			}
+		}
+		for _, s := range neg {
+			if s < f {
+				declined++
+			}
+		}
+		ab.Floor = &f
+		ab.KeptAtFloor = safeDiv(float64(kept), float64(len(pos)))
+		ab.DeclinedAtFloor = safeDiv(float64(declined), float64(len(neg)))
 	}
 	return ab, nil
 }

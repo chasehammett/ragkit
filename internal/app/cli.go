@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"math"
 	"net/http"
 	"os"
 	"os/signal"
@@ -328,6 +329,7 @@ func cmdEval(ctx context.Context, cfg Config, args []string, env Env) error {
 	workers := fs.Int("workers", 4, "concurrent queries")
 	depth := fs.Int("depth", 0, "chunks requested per query (default 50)")
 	failures := fs.Int("failures", 15, "misses to list in the report")
+	abstainFloor := fs.Float64("abstain-floor", math.NaN(), "evaluate this fixed top-score floor for abstention (calibrate on train, apply to dev)")
 	abstain := fs.Bool("abstain", true, "also search the dataset's unanswerable queries to measure abstention (scifact)")
 	if err := fs.Parse(args); err != nil {
 		return err
@@ -429,7 +431,11 @@ func cmdEval(ctx context.Context, cfg Config, args []string, env Env) error {
 		embedP50, embedP95 = time.Duration(eval.Percentile(f, 0.50)), time.Duration(eval.Percentile(f, 0.95))
 	}
 	fmt.Fprintf(env.Stderr, "evaluating %d configs on %d queries\n", len(pipes), len(ds.QueryIDs))
-	rep, err := eval.Run(ctx, ds, pipes, eval.Options{Baseline: *baseline, Workers: *workers, Depth: *depth, Contexts: ctxs})
+	opts := eval.Options{Baseline: *baseline, Workers: *workers, Depth: *depth, Contexts: ctxs}
+	if !math.IsNaN(*abstainFloor) {
+		opts.AbstainFloor = abstainFloor
+	}
+	rep, err := eval.Run(ctx, ds, pipes, opts)
 	if err != nil {
 		return err
 	}

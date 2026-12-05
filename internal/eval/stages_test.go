@@ -66,6 +66,26 @@ func TestRunContextAndAbstention(t *testing.T) {
 	if topScore(nil) != math.Inf(-1) {
 		t.Fatal("no hits ranks below everything")
 	}
+
+	// A fixed floor below every score keeps everything and declines nothing;
+	// one above every score does the opposite.
+	for _, tc := range []struct{ floor, kept, declined float64 }{{math.Inf(-1), 1, 0}, {1e9, 0, 1}} {
+		f := tc.floor
+		opt.AbstainFloor = &f
+		rep, err := Run(context.Background(), ds, pipes[:1], opt)
+		if err != nil {
+			t.Fatal(err)
+		}
+		ab := rep.Configs[0].Abstain
+		if ab.Floor == nil || ab.KeptAtFloor != tc.kept || ab.DeclinedAtFloor != tc.declined {
+			t.Fatalf("floor %v: %+v", f, ab)
+		}
+		var buf bytes.Buffer
+		rep.Markdown(&buf, ds, 0)
+		if !strings.Contains(buf.String(), "applied unchanged here") {
+			t.Fatal("fixed floor table missing")
+		}
+	}
 }
 
 type failCompress struct{}

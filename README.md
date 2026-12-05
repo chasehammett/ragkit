@@ -264,7 +264,7 @@ internal/server      HTTP API and grounded answers
 devtools/            dev model server (+ local LLM), SciFact downloader, independent scorers
 experiments/scifact  pre-registration, results, stage experiments, config grids
 experiments/wixqa    primary benchmark: baseline configs, reports, results
-testbed/kestrel      fictional company corpus + 200 questions for ACL, injection and staleness tests
+.github/workflows    CI: tests, staticcheck, govulncheck, WixQA retrieval regression gate
 docs/PLAN.md         improvement plan, decisions and status
 ```
 
