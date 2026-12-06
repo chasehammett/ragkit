@@ -81,4 +81,4 @@ position, not content; its effect needs answer-level evaluation (not run).
 
 Nothing is turned on by default from these results. Every stage stays
 opt-in per config file, and the measured cases where each one hurts are
-documented in the course (docs/learn).
+documented above.

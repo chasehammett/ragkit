@@ -1,5 +1,20 @@
 # ragkit
 
+[![ci](https://github.com/chasehammett/ragkit/actions/workflows/ci.yml/badge.svg)](https://github.com/chasehammett/ragkit/actions/workflows/ci.yml)
+
+**In plain terms:** a Go service that answers questions from a company's own
+documents and cites its sources, built so every claim about its quality is
+measured rather than assumed.
+
+- **Measured on real data:** 6,221 Wix help-center articles and real support
+  questions answered by Wix's experts, with a locked test set and
+  significance tests on every comparison.
+- **Verified:** keyword and vector baselines reproduce published numbers to
+  within 0.005, metrics are re-scored by an independent library, and CI fails
+  the build if retrieval quality drops.
+- **Stack:** Go, Postgres + pgvector, BM25, cross-encoder reranking,
+  OpenAI-compatible model APIs, Docker, GitHub Actions.
+
 Retrieval-augmented generation in Go: chunking, vector embeddings, hybrid
 (dense + BM25) retrieval, cross-encoder reranking, grounded answers with
 citations, and an evaluation harness that tells you, with significance tests,
@@ -64,7 +79,6 @@ dev run. Every number is re-scored by an independent scorer (ir_measures).
 - **Labels change conclusions:** BEIR's citation-based labels count 38% of
   pairs that have no evidence. Under them, the ranking of configs flips.
 
-Learn the whole thing from zero: [docs/learn](docs/learn).
 
 ## Pipeline stages
 
